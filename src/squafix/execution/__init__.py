@@ -1,5 +1,6 @@
 """Approved execution of fixed, validated commands (EXECUTE level)."""
 
+from squafix.execution.report_store import ReportStore, ReportSummary
 from squafix.execution.test_runner import (
     TESTS_RUN_KIND,
     FailedTest,
@@ -9,4 +10,4 @@ from squafix.execution.test_runner import (
     TestRunReport,
 )
 
-__all__ = ["TESTS_RUN_KIND", "FailedTest", "TestRunIn", "TestRunProposal", "TestRunReport", "TestRunner"]
+__all__ = ["ReportStore", "ReportSummary", "TESTS_RUN_KIND", "FailedTest", "TestRunIn", "TestRunProposal", "TestRunReport", "TestRunner"]

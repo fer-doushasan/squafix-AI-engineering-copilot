@@ -152,6 +152,12 @@ and keeps only the tail of the output. Report: `status` (`passed` / `failed` / `
 `error` / `timeout`), counts (from JUnit XML; `xfail` counts as skipped), failing tests with
 messages, and output tails.
 
+**History & analysis (M5.2):** every report is stored in SQLite.
+`GET /workspaces/{id}/tests/reports` (newest first), `GET /tests/reports/{approval_id}`,
+and `POST /tests/reports/{approval_id}/analyze` — one LLM call that explains the failures
+from the failure messages, output tail and the related test files (read through the guard;
+suggestions only, nothing is changed). The dashboard has an "Analyze failures" button.
+
 > Running tests executes the repository's own test and `conftest.py` code. Approve only
 > commands for repositories you trust.
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from squafix.core.config import Settings
+from squafix.execution.report_store import ReportStore
 from squafix.execution.test_runner import TestRunner
 from squafix.permissions import ApprovalService
 from squafix.workspace.errors import PathNotFoundError
@@ -26,6 +27,7 @@ class WorkspaceInfo(BaseModel):
 class WorkspaceRegistry:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self.reports = ReportStore(settings.approvals_db_path)  # test-run history (M5.2)
         self._roots: dict[str, Path] = {}
         for root in settings.workspace_roots:
             resolved = Path(root).expanduser().resolve()
@@ -72,6 +74,7 @@ class WorkspaceRegistry:
             python=self._settings.test_python,
             default_timeout=self._settings.test_timeout_seconds,
             output_chars=self._settings.test_output_chars,
+            reports=self.reports,
         )
 
     def _unique_id(self, folder_name: str) -> str:

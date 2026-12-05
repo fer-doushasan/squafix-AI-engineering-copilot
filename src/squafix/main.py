@@ -11,6 +11,7 @@ from squafix.api.approvals import router as approvals_router
 from squafix.api.assistant import router as assistant_router
 from squafix.api.changes import router as changes_router
 from squafix.api.errors import register_error_handlers
+from squafix.api.reports import router as reports_router
 from squafix.api.workspaces import router as workspaces_router
 from squafix.core.audit import AuditLogger
 from squafix.core.config import Settings, get_settings
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(changes_router)
     app.include_router(assistant_router)
     app.include_router(agents_router)
+    app.include_router(reports_router)
     mount_dashboard(app)
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])

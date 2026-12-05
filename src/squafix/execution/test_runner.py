@@ -18,7 +18,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -34,6 +34,9 @@ from squafix.permissions import (
     UnsupportedActionError,
 )
 from squafix.workspace import WorkspaceError, WorkspaceGuard
+
+if TYPE_CHECKING:
+    from squafix.execution.report_store import ReportStore
 
 logger = get_logger(__name__)
 
@@ -126,7 +129,9 @@ class TestRunner:
         python: str | None,
         default_timeout: int,
         output_chars: int,
+        reports: "ReportStore | None" = None,
     ) -> None:
+        self.reports = reports  # optional history (M5.2)
         self.workspace_id = workspace_id
         self.guard = guard
         self.audit = audit
@@ -190,6 +195,8 @@ class TestRunner:
             output_truncated=cut_out or cut_err,
             **totals,
         )
+        if self.reports is not None:
+            self.reports.save(self.workspace_id, report)
         self.audit.record(
             "tests.run",
             req.action.target,

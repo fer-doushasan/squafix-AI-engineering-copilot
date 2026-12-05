@@ -235,6 +235,11 @@ function testReport(r) {
         ["skipped/xfail", r.skipped], ["exit code", r.exit_code], ["duration", `${r.duration_ms} ms`]]),
   ];
   if (r.failures.length) {
+    const target = el("div");
+    nodes.push(el("div", { class: "actions" }, [
+      el("button", { class: "secondary", text: "Analyze failures with AI (1 LLM call)",
+        onclick: (e) => analyzeFailures(r.approval_id, e.target, target) }),
+    ]), target);
     nodes.push(el("h3", { text: "Failures" }));
     for (const f of r.failures) {
       nodes.push(el("div", {}, [badge(f.kind, "failed"), el("strong", { text: f.name })]));
@@ -244,6 +249,22 @@ function testReport(r) {
   nodes.push(el("h3", { text: "Output (tail)" }), el("pre", { text: r.stdout_tail || "(empty)" }));
   if (r.stderr_tail) nodes.push(el("pre", { text: r.stderr_tail }));
   return el("div", {}, nodes);
+}
+
+async function analyzeFailures(approvalId, button, target) {
+  button.disabled = true;
+  target.replaceChildren(el("div", { class: "muted", text: "analysing… (can take up to a minute)" }));
+  try {
+    const a = await api("POST", `/tests/reports/${approvalId}/analyze`);
+    target.replaceChildren(
+      el("h3", { text: `AI analysis (${a.provider}) — suggestions only, nothing was changed` }),
+      el("pre", { text: a.analysis }),
+      el("div", { class: "muted", text: `files used: ${a.files_used.join(", ") || "none"}` }),
+    );
+  } catch (err) {
+    button.disabled = false;
+    target.replaceChildren(errorBox(err));
+  }
 }
 
 // ---------- test run proposal ----------
