@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Environment = Literal["development", "test", "production"]
+LLMProviderName = Literal["mock", "claude_code"]
 
 
 class Settings(BaseSettings):
@@ -39,6 +40,22 @@ class Settings(BaseSettings):
     approvals_db_path: Path = Path("data/squafix.db")
     # An approval not used within this time expires and must be requested again.
     approval_ttl_minutes: int = Field(default=30, gt=0, le=1440)
+
+    # --- Approved file writes (M3.1) ---
+    # Originals are copied here before being overwritten (outside the workspace).
+    backup_dir: Path = Path("data/backups")
+
+    # --- LLM providers (M4) ---
+    # "mock" (default) never calls a real model. "claude_code" uses your local
+    # Claude Code CLI and your Claude subscription login (counts toward its limits).
+    llm_provider: LLMProviderName = "mock"
+    claude_code_binary: str = "claude"
+    llm_model: str | None = None  # e.g. "sonnet"; None = Claude Code's default
+    llm_timeout_seconds: int = Field(default=120, ge=5, le=600)
+    # Hard cap on real LLM calls per UTC day, so a loop can't burn your quota.
+    llm_daily_call_limit: int = Field(default=50, ge=1, le=1000)
+    # Max characters of repository context sent with one question.
+    ask_context_chars: int = Field(default=60_000, ge=1_000, le=400_000)
 
 
 @lru_cache

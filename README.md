@@ -2,8 +2,8 @@
 
 **AI-Powered Engineering Copilot** — Build. Test. Deploy. Evolve.
 
-Status: **M3 — permission & approval system** on top of the M2 read-only workspace API
-and the M1 safety layer.
+Status: **M5 — QA Agent** (test scenarios + pytest proposals), on top of the LLM layer (M4),
+approved file writes (M3.1), approvals (M3), the read-only API (M2) and the safety layer (M1).
 
 ## Setup (WSL2 / Linux)
 
@@ -65,6 +65,67 @@ executes nothing. Requests are stored in SQLite (`data/`), every step is audited
 
 > Local-only: the API has no login yet. Run it on `127.0.0.1` only.
 
+## Approved file writes (M3.1)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/workspaces/{id}/changes` | Propose `{path, content, summary}` → pending approval + diff. Writes nothing. |
+| GET | `/approvals/{id}/diff` | Diff between the file *now* and the proposed content |
+| POST | `/approvals/{id}/apply` | Perform an **approved** write (single use) |
+
+`apply` refuses (and changes nothing) when the approval is pending, rejected, expired or
+already used (`409`/`410`), or when the file changed after it was proposed (`409 StaleFileError`).
+Writes go through the same guard as reads (no secrets, `.git`, symlinks, or paths outside the
+workspace; parent folder must exist), keep the original file mode, are atomic
+(temp file + `os.replace`), and back up the old version to `SQUAFIX_BACKUP_DIR/<approval-id>/`.
+
+## LLM & Ask (M4)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/workspaces/{id}/ask` | `{question, paths?}` → answer. Read-only. |
+| GET | `/llm/status` | Active provider and today's call count / limit |
+
+Providers (`SQUAFIX_LLM_PROVIDER`):
+
+- `mock` (default) — no real model, free, deterministic; used by all tests.
+- `claude_code` — runs your local Claude Code CLI (`claude -p`) under your Claude
+  subscription login. Personal/local use only; calls count toward your plan's
+  usage limits. Locked down to **text only**: `--tools ""` (no file or shell tools),
+  `--strict-mcp-config`, `--disable-slash-commands`, `--permission-mode dontAsk`,
+  `--no-session-persistence`, an empty temp working directory, prompt via stdin,
+  and `ANTHROPIC_API_KEY` removed from its environment.
+
+SQUAFIX builds the context itself (repo summary, file tree, README, requested files)
+through the workspace guard, so secret and ignored files are never sent. Each real call
+is limited by `SQUAFIX_LLM_DAILY_CALL_LIMIT` (`429` when reached) and audited by size
+and duration only — never prompt or answer text. Errors: `503` CLI missing / not
+logged in, `504` timeout, `502` bad provider response.
+
+## QA Agent (M5)
+
+`POST /workspaces/{id}/agents/qa/test-plan`
+
+```json
+{"requirement": "Checkout applies a percentage discount.",
+ "target_paths": ["app/discount.py"],
+ "test_path": "tests/test_discount.py",
+ "propose_file": true}
+```
+
+Returns test **scenarios** (positive / negative / edge / security / regression, with
+priority) and, unless `propose_file` is false, a **pending approval** for a pytest file
+plus its diff. Nothing is written and no test is run. Then:
+`POST /approvals/{id}/approve` → `POST /approvals/{id}/apply`.
+
+Guard rails: target files are read through the workspace guard (secrets → `403`) and
+all checks run before the LLM call; the agent may only write files named `test_*.py`
+or `*_test.py`, whose folder must already exist; the generated code is **parsed, never
+executed**, and a static check (`code_check`) reports syntax errors (not proposed) and
+risky code such as `subprocess`, network libraries, `eval`/`exec`, file deletion, or
+`open(..., "w")` (proposed, with warnings for the reviewer). Needs a real model
+(`SQUAFIX_LLM_PROVIDER=claude_code`); with the default mock it returns `503`.
+
 ## Configuration
 
 All settings use the `SQUAFIX_` prefix (see `.env.example`).
@@ -78,6 +139,13 @@ All settings use the `SQUAFIX_` prefix (see `.env.example`).
 | `SQUAFIX_AUDIT_LOG_PATH` | `logs/audit.jsonl` | Append-only log of every access attempt |
 | `SQUAFIX_APPROVALS_DB_PATH` | `data/squafix.db` | SQLite file for approval requests |
 | `SQUAFIX_APPROVAL_TTL_MINUTES` | `30` | Minutes before an undecided/unused approval expires (1–1440) |
+| `SQUAFIX_BACKUP_DIR` | `data/backups` | Backups of overwritten files (must be outside every workspace) |
+| `SQUAFIX_LLM_PROVIDER` | `mock` | `mock` or `claude_code` |
+| `SQUAFIX_CLAUDE_CODE_BINARY` | `claude` | Path/name of the Claude Code CLI |
+| `SQUAFIX_LLM_MODEL` | unset | Optional model alias passed to `--model` (e.g. `sonnet`) |
+| `SQUAFIX_LLM_TIMEOUT_SECONDS` | `120` | 5–600 |
+| `SQUAFIX_LLM_DAILY_CALL_LIMIT` | `50` | Real LLM calls per UTC day (1–1000) |
+| `SQUAFIX_ASK_CONTEXT_CHARS` | `60000` | Max characters of repo context per question |
 
 ## Security model (M1)
 

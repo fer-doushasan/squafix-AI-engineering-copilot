@@ -27,3 +27,7 @@ class ApprovalRequiredError(ApprovalError):
 
 class ApprovalNotRequiredError(ApprovalError):
     """READ actions never need approval; creating one is a caller mistake."""
+
+
+class UnsupportedActionError(ApprovalError):
+    """No executor exists for this action kind (or its payload is malformed)."""

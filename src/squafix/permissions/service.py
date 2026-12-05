@@ -115,7 +115,12 @@ class ApprovalService:
         self._audit(f"approval.{_verb(new_status)}", updated, outcome, note)
         return updated
 
-    def _consume(self, approval_id: str, action: ProposedAction) -> ApprovalRequest:
+    def check(self, action: ProposedAction, approval_id: str) -> ApprovalRequest:
+        """Verify the approval could be used for `action`, WITHOUT consuming it.
+
+        Executors call this first, do their own pre-checks (e.g. stale file),
+        and only then call authorize().
+        """
         req = self.get(approval_id)
         try:
             if req.status is ApprovalStatus.EXPIRED:
@@ -127,6 +132,10 @@ class ApprovalService:
         except (ApprovalExpiredError, ApprovalStateError, ActionMismatchError) as exc:
             self._audit("approval.consume", req, "denied", str(exc))
             raise
+        return req
+
+    def _consume(self, approval_id: str, action: ProposedAction) -> ApprovalRequest:
+        req = self.check(action, approval_id)
 
         updated = req.model_copy(update={"status": ApprovalStatus.CONSUMED, "consumed_at": self.clock()})
         if not self.store.transition(ApprovalStatus.APPROVED, updated):

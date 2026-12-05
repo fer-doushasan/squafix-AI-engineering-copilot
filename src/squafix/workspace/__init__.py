@@ -5,6 +5,7 @@ from squafix.workspace.errors import (
     FileTooLargeError,
     NotTextFileError,
     PathNotFoundError,
+    StaleFileError,
     WorkspaceError,
     WorkspaceNotApprovedError,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "FileTooLargeError",
     "NotTextFileError",
     "PathNotFoundError",
+    "StaleFileError",
     "WalkResult",
     "WorkspaceError",
     "WorkspaceGuard",

@@ -3,6 +3,13 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from squafix.llm.errors import (
+    LLMError,
+    LLMQuotaError,
+    LLMResponseError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
 from squafix.permissions.errors import (
     ActionMismatchError,
     ApprovalError,
@@ -11,12 +18,14 @@ from squafix.permissions.errors import (
     ApprovalNotRequiredError,
     ApprovalRequiredError,
     ApprovalStateError,
+    UnsupportedActionError,
 )
 from squafix.workspace.errors import (
     AccessDeniedError,
     FileTooLargeError,
     NotTextFileError,
     PathNotFoundError,
+    StaleFileError,
     WorkspaceError,
     WorkspaceNotApprovedError,
 )
@@ -29,6 +38,7 @@ STATUS_BY_ERROR: tuple[tuple[type[Exception], int], ...] = (
     (PathNotFoundError, 404),
     (FileTooLargeError, 413),
     (NotTextFileError, 415),
+    (StaleFileError, 409),
     (WorkspaceError, 400),
     # approvals
     (ApprovalNotFoundError, 404),
@@ -37,7 +47,14 @@ STATUS_BY_ERROR: tuple[tuple[type[Exception], int], ...] = (
     (ActionMismatchError, 409),
     (ApprovalExpiredError, 410),
     (ApprovalNotRequiredError, 400),
+    (UnsupportedActionError, 400),
     (ApprovalError, 400),
+    # llm
+    (LLMQuotaError, 429),
+    (LLMUnavailableError, 503),
+    (LLMTimeoutError, 504),
+    (LLMResponseError, 502),
+    (LLMError, 502),
 )
 
 
@@ -58,3 +75,4 @@ async def domain_error_handler(_: Request, exc: Exception) -> JSONResponse:
 def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(WorkspaceError, domain_error_handler)
     app.add_exception_handler(ApprovalError, domain_error_handler)
+    app.add_exception_handler(LLMError, domain_error_handler)

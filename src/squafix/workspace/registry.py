@@ -10,8 +10,10 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from squafix.core.config import Settings
+from squafix.permissions import ApprovalService
 from squafix.workspace.errors import PathNotFoundError
 from squafix.workspace.reader import WorkspaceReader, open_workspace
+from squafix.workspace.writer import WorkspaceWriter
 
 
 class WorkspaceInfo(BaseModel):
@@ -46,6 +48,17 @@ class WorkspaceRegistry:
         if not root.is_dir():
             raise PathNotFoundError(f"workspace folder is missing: {workspace_id}")
         return open_workspace(root, self._settings)
+
+    def open_writer(self, workspace_id: str, approvals: ApprovalService) -> WorkspaceWriter:
+        """Writer for an approved workspace. Every write still needs an approval."""
+        reader = self.open(workspace_id)
+        return WorkspaceWriter(
+            workspace_id=workspace_id,
+            guard=reader.guard,
+            audit=reader.audit,
+            approvals=approvals,
+            backup_root=self._settings.backup_dir,
+        )
 
     def _unique_id(self, folder_name: str) -> str:
         base = re.sub(r"[^a-z0-9]+", "-", folder_name.lower()).strip("-") or "workspace"

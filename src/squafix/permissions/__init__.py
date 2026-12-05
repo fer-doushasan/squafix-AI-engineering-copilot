@@ -8,6 +8,7 @@ from squafix.permissions.errors import (
     ApprovalNotRequiredError,
     ApprovalRequiredError,
     ApprovalStateError,
+    UnsupportedActionError,
 )
 from squafix.permissions.models import (
     ApprovalRequest,
@@ -32,4 +33,5 @@ __all__ = [
     "ApprovalStore",
     "PermissionLevel",
     "ProposedAction",
+    "UnsupportedActionError",
 ]

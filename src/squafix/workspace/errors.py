@@ -23,3 +23,7 @@ class FileTooLargeError(WorkspaceError):
 
 class NotTextFileError(WorkspaceError):
     """File is binary or not valid UTF-8 text."""
+
+
+class StaleFileError(WorkspaceError):
+    """File changed after the write was proposed; the approved diff is outdated."""

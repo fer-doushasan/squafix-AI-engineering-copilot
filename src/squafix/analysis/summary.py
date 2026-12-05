@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 
 from pydantic import BaseModel
 
-from squafix.workspace import DirEntry, WorkspaceReader
+from squafix.workspace import DirEntry, WalkResult, WorkspaceReader
 
 LANGUAGE_BY_EXTENSION: dict[str, str] = {
     ".py": "Python",
@@ -65,7 +65,11 @@ class RepoSummary(BaseModel):
 
 
 def summarize_repo(workspace_id: str, reader: WorkspaceReader, max_entries: int = 5_000) -> RepoSummary:
-    walk = reader.walk(max_entries=max_entries)
+    return summarize_walk(workspace_id, reader.walk(max_entries=max_entries))
+
+
+def summarize_walk(workspace_id: str, walk: WalkResult) -> RepoSummary:
+    """Build the summary from an existing walk (avoids walking the repo twice)."""
     files = [e for e in walk.entries if not e.is_dir]
     dirs = [e for e in walk.entries if e.is_dir]
 
