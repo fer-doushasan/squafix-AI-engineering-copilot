@@ -2,9 +2,10 @@
 
 **AI-Powered Engineering Copilot** — Build. Test. Deploy. Evolve.
 
-Status: **M5.1 — approved test runs**: the QA loop (write tests → approve → run → report) is
-complete, on top of the QA agent (M5), LLM layer (M4), approved writes (M3.1), approvals (M3),
-the read-only API (M2) and the safety layer (M1).
+Status: **M7 — Dev Agent**: read-only code review on top of the dashboard (M6), test-report
+history and AI failure analysis (M5.2), approved test runs (M5.1), the QA agent (M5), the LLM
+layer (M4), approved writes (M3.1), approvals (M3), the read-only API (M2) and the safety
+layer (M1). See [Roadmap](#roadmap) for what is next.
 
 ## Setup (WSL2 / Linux)
 
@@ -67,7 +68,7 @@ Every action has a permission level: `read` (always allowed), `write` and
 Lifecycle: `pending → approved → consumed`, or `pending → rejected`;
 `pending`/`approved` become `expired` after `SQUAFIX_APPROVAL_TTL_MINUTES`.
 
-Rules enforced by `ApprovalService.authorize()` (used by future executors):
+Rules enforced by `ApprovalService.authorize()` (used by the file writer and test runner):
 an approval is **single-use**, must be **approved and unexpired**, and the action
 must match the approved one exactly (SHA-256 fingerprint). Approving by itself
 executes nothing. Requests are stored in SQLite (`data/`), every step is audited.
@@ -211,3 +212,31 @@ All settings use the `SQUAFIX_` prefix (see `.env.example`).
 - refuses secret-looking files (`.env`, `*.pem`, `*.key`, `id_rsa`, ...) — templates like `.env.example` are allowed;
 - refuses binary, non-UTF-8 and oversized files;
 - writes an audit event for every attempt (never file contents).
+
+## Roadmap
+
+Done:
+
+- [x] M0 — project skeleton, FastAPI app, `/health`
+- [x] M1 — safety layer: approved workspaces only, secret/ignored files blocked, audit log
+- [x] M2 — read-only API: files, file content, repo summary
+- [x] M3 — approval system (propose → approve/reject → expire), SQLite-backed
+- [x] M3.1 — approved file writes: diff, stale check, backup, atomic write
+- [x] M4 — LLM layer (Mock + local Claude Code CLI), daily call limit, "ask the repo"
+- [x] M5 — QA Agent: test scenarios + pytest file proposal
+- [x] M5.1 — approved pytest runs (fixed command, no shell, scrubbed env)
+- [x] M5.2 — test-report history + AI failure analysis
+- [x] M6 — dashboard UI (approvals, diffs, test runs, reports)
+- [x] M7 — Dev Agent: read-only code review with grounded findings
+
+Next:
+
+- [ ] M8 — AI Orchestrator: route a natural-language request to a fixed set of agent
+      actions (ask, QA test plan, Dev review, test-run proposal); proposes only, never executes
+- [ ] M9 — DevOps Agent: review Dockerfile, GitHub Actions and docker-compose files (read-only first)
+- [ ] Hardening — API token auth, Docker sandbox for test runs, Codex (ChatGPT Plus) provider,
+      CI workflow for SQUAFIX itself
+
+Later (not before local use is solid):
+
+- [ ] Cloud deployment (AWS) — only with explicit approval
