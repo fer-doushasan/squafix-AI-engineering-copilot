@@ -16,6 +16,14 @@ pip install -e ".[dev]"
 cp .env.example .env
 ```
 
+## Dashboard
+
+Open **http://127.0.0.1:8000/** (redirects to `/ui/`) after starting the server: workspace
+summary, approvals by status, diff / exact-command review, approve / reject / apply, test-run
+proposals and test reports. Plain HTML/CSS/JS served by FastAPI (no build step). Repository data
+is rendered only via `textContent` (never `innerHTML`), and every response carries a strict
+Content-Security-Policy (no inline scripts), `X-Frame-Options: DENY` and `nosniff`.
+
 ## Run
 
 ```bash

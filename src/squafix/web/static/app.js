@@ -1,0 +1,281 @@
+// SQUAFIX dashboard. Plain JS, no build step.
+// SECURITY RULE: repository data (diffs, paths, messages) is untrusted.
+// Every value is inserted with textContent via el(); never via HTML strings.
+"use strict";
+
+const state = { workspace: null, selectedId: null };
+
+// ---------- tiny helpers ----------
+
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "text") node.textContent = value;
+    else if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of [].concat(children)) {
+    if (child !== null && child !== undefined) node.append(child);
+  }
+  return node;
+}
+
+function replace(id, ...children) {
+  document.getElementById(id).replaceChildren(...children);
+}
+
+async function api(method, path, body) {
+  const options = { method, headers: {} };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  let data = null;
+  try { data = await response.json(); } catch { /* empty body */ }
+  if (!response.ok) {
+    const detail = data && (data.detail || data.error);
+    const message = typeof detail === "string" ? detail : JSON.stringify(detail);
+    throw new Error(`${response.status}: ${message || response.statusText}`);
+  }
+  return data;
+}
+
+function badge(text, extra = "") {
+  return el("span", { class: `badge ${extra || text}`, text });
+}
+
+function errorBox(err) {
+  return el("div", { class: "error-box", text: `⚠ ${err.message}` });
+}
+
+function kv(pairs) {
+  const dl = el("dl", { class: "kv" });
+  for (const [k, v] of pairs) {
+    dl.append(el("dt", { text: k }), el("dd", { text: v === null || v === undefined ? "—" : String(v) }));
+  }
+  return dl;
+}
+
+function diffBlock(diff) {
+  const pre = el("pre");
+  if (!diff) { pre.textContent = "(no changes)"; return pre; }
+  for (const line of diff.split("\n")) {
+    let cls = "";
+    if (line.startsWith("+") && !line.startsWith("+++")) cls = "add";
+    else if (line.startsWith("-") && !line.startsWith("---")) cls = "del";
+    else if (line.startsWith("@@")) cls = "hunk";
+    pre.append(el("span", { class: cls, text: line + "\n" }));
+  }
+  return pre;
+}
+
+// ---------- status bar ----------
+
+async function loadStatus() {
+  try {
+    const [health, llm] = await Promise.all([api("GET", "/health"), api("GET", "/llm/status")]);
+    const usage = llm.daily_limit ? ` (${llm.calls_today}/${llm.daily_limit} today)` : "";
+    replace("status", `${health.app} v${health.version} · ${health.env} · LLM: ${llm.provider}${usage}`);
+  } catch (err) {
+    replace("status", `offline: ${err.message}`);
+  }
+}
+
+// ---------- workspaces ----------
+
+async function loadWorkspaces() {
+  const select = document.getElementById("workspace-select");
+  try {
+    const list = await api("GET", "/workspaces");
+    if (list.length === 0) {
+      replace("workspace-summary", "No approved workspaces. Set SQUAFIX_WORKSPACE_ROOTS in .env.");
+      return;
+    }
+    select.replaceChildren(...list.map((w) =>
+      el("option", { value: w.id, text: w.available ? w.id : `${w.id} (missing)` })));
+    state.workspace = list[0].id;
+    await loadSummary();
+  } catch (err) {
+    replace("workspace-summary", errorBox(err));
+  }
+}
+
+async function loadSummary() {
+  if (!state.workspace) return;
+  replace("workspace-summary", "loading…");
+  try {
+    const s = await api("GET", `/workspaces/${encodeURIComponent(state.workspace)}/summary`);
+    const langs = s.languages.slice(0, 5).map((l) => `${l.language} (${l.files})`).join(", ");
+    replace("workspace-summary", kv([
+      ["files", s.total_files], ["folders", s.total_dirs], ["languages", langs || "—"],
+      ["tooling", s.detected_tooling.join(", ") || "—"], ["hidden", s.hidden_count],
+    ]));
+  } catch (err) {
+    replace("workspace-summary", errorBox(err));
+  }
+}
+
+// ---------- approvals ----------
+
+async function loadApprovals() {
+  const status = document.getElementById("status-filter").value;
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  try {
+    const items = await api("GET", `/approvals${query}`);
+    const list = document.getElementById("approval-list");
+    if (items.length === 0) {
+      list.replaceChildren(el("li", { class: "muted", text: "Nothing here." }));
+      return;
+    }
+    list.replaceChildren(...items.map((a) => el("li", {
+      class: a.id === state.selectedId ? "selected" : "",
+      onclick: () => showApproval(a.id),
+    }, [
+      badge(a.action.level, a.action.level), badge(a.status),
+      el("strong", { text: a.action.kind + " " }),
+      el("span", { text: `${a.action.workspace_id}:${a.action.target}` }),
+      el("div", { class: "muted", text: `${a.action.summary} — by ${a.requested_by}` }),
+    ])));
+  } catch (err) {
+    replace("approval-list", el("li", {}, errorBox(err)));
+  }
+}
+
+async function showApproval(id) {
+  state.selectedId = id;
+  replace("detail", "loading…");
+  try {
+    const a = await api("GET", `/approvals/${id}`);
+    const parts = [
+      kv([
+        ["id", a.id], ["status", a.status], ["kind", a.action.kind], ["level", a.action.level],
+        ["workspace", a.action.workspace_id], ["target", a.action.target], ["summary", a.action.summary],
+        ["requested by", a.requested_by], ["created", a.created_at], ["expires", a.expires_at],
+        ["decision note", a.decision_note],
+      ]),
+    ];
+
+    if (a.action.kind === "file.write") {
+      parts.push(el("h3", { text: "Diff (file as it is now → proposed)" }));
+      try {
+        const d = await api("GET", `/approvals/${id}/diff`);
+        parts.push(diffBlock(d.diff));
+      } catch (err) { parts.push(errorBox(err)); }
+    } else if (a.action.kind === "tests.run") {
+      const p = a.action.payload;
+      parts.push(el("h3", { text: "Command that will run" }));
+      parts.push(el("pre", { text: [p.python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        "--color=no", "--junitxml=<tmp>", ...p.pytest_args].join(" ") + `\n(timeout ${p.timeout_seconds}s)` }));
+    }
+
+    parts.push(actionButtons(a));
+    parts.push(el("div", { id: "action-result" }));
+    replace("detail", ...parts);
+    loadApprovals();
+  } catch (err) {
+    replace("detail", errorBox(err));
+  }
+}
+
+function actionButtons(a) {
+  const box = el("div", { class: "actions" });
+  if (a.status === "pending") {
+    box.append(
+      el("button", { class: "ok", text: "Approve", onclick: () => decide(a.id, "approve") }),
+      el("button", { class: "danger", text: "Reject", onclick: () => decide(a.id, "reject") }),
+    );
+  }
+  if (a.status === "approved") {
+    const label = a.action.kind === "tests.run" ? "Run tests now" : "Apply change now";
+    box.append(el("button", { text: label, onclick: (e) => applyApproval(a.id, e.target) }));
+  }
+  if (box.childElementCount === 0) box.append(el("span", { class: "muted", text: `No actions (${a.status}).` }));
+  return box;
+}
+
+async function decide(id, verb) {
+  const note = window.prompt(`Optional note for ${verb}:`) ;
+  if (note === null) return; // cancelled
+  try {
+    await api("POST", `/approvals/${id}/${verb}`, note ? { note } : undefined);
+    await showApproval(id);
+  } catch (err) {
+    replace("action-result", errorBox(err));
+  }
+}
+
+async function applyApproval(id, button) {
+  if (!window.confirm("Perform this approved action now? This changes files or runs code.")) return;
+  button.disabled = true;
+  replace("action-result", el("div", { class: "muted", text: "running…" }));
+  try {
+    const result = await api("POST", `/approvals/${id}/apply`);
+    const view = "status" in result ? testReport(result) : writeResult(result);
+    await showApproval(id);
+    replace("action-result", view);
+  } catch (err) {
+    button.disabled = false;
+    replace("action-result", errorBox(err));
+  }
+}
+
+function writeResult(r) {
+  return el("div", {}, [
+    el("h3", { text: "Change applied" }),
+    kv([["path", r.path], ["created", r.created], ["bytes", r.bytes_written], ["backup", r.backup_path]]),
+  ]);
+}
+
+function testReport(r) {
+  const nodes = [
+    el("h3", {}, [el("span", { text: "Test report " }), badge(r.status)]),
+    kv([["total", r.total], ["passed", r.passed], ["failed", r.failed], ["errors", r.errors],
+        ["skipped/xfail", r.skipped], ["exit code", r.exit_code], ["duration", `${r.duration_ms} ms`]]),
+  ];
+  if (r.failures.length) {
+    nodes.push(el("h3", { text: "Failures" }));
+    for (const f of r.failures) {
+      nodes.push(el("div", {}, [badge(f.kind, "failed"), el("strong", { text: f.name })]));
+      nodes.push(el("pre", { text: f.message }));
+    }
+  }
+  nodes.push(el("h3", { text: "Output (tail)" }), el("pre", { text: r.stdout_tail || "(empty)" }));
+  if (r.stderr_tail) nodes.push(el("pre", { text: r.stderr_tail }));
+  return el("div", {}, nodes);
+}
+
+// ---------- test run proposal ----------
+
+async function proposeTestRun(event) {
+  event.preventDefault();
+  if (!state.workspace) return;
+  const paths = document.getElementById("tr-paths").value.split(",").map((p) => p.trim()).filter(Boolean);
+  const keyword = document.getElementById("tr-keyword").value.trim();
+  const body = { paths };
+  if (keyword) body.keyword = keyword;
+  try {
+    const p = await api("POST", `/workspaces/${encodeURIComponent(state.workspace)}/tests/runs`, body);
+    replace("test-run-result", el("div", { text: "Proposed — review and approve it on the right." }));
+    document.getElementById("status-filter").value = "pending";
+    await loadApprovals();
+    await showApproval(p.approval.id);
+  } catch (err) {
+    replace("test-run-result", errorBox(err));
+  }
+}
+
+// ---------- wiring ----------
+
+document.getElementById("workspace-select").addEventListener("change", (e) => {
+  state.workspace = e.target.value;
+  loadSummary();
+});
+document.getElementById("status-filter").addEventListener("change", loadApprovals);
+document.getElementById("refresh").addEventListener("click", () => { loadStatus(); loadApprovals(); });
+document.getElementById("test-run-form").addEventListener("submit", proposeTestRun);
+
+loadStatus();
+loadWorkspaces();
+loadApprovals();

@@ -17,6 +17,7 @@ from squafix.core.config import Settings, get_settings
 from squafix.core.logging import get_logger, setup_logging
 from squafix.llm import build_llm_service
 from squafix.permissions import ApprovalService, ApprovalStore
+from squafix.web import mount_dashboard
 from squafix.workspace.registry import WorkspaceRegistry
 
 logger = get_logger(__name__)
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(changes_router)
     app.include_router(assistant_router)
     app.include_router(agents_router)
+    mount_dashboard(app)
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:

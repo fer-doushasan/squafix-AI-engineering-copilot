@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQUAFIX Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">SQUAFIX <span class="tagline">Build. Test. Deploy. Evolve.</span></div>
+    <div id="status" class="status">connecting…</div>
+  </header>
+
+  <main>
+    <section class="panel" aria-labelledby="ws-title">
+      <h2 id="ws-title">Workspaces</h2>
+      <select id="workspace-select" aria-label="Workspace"></select>
+      <div id="workspace-summary" class="muted">Select a workspace.</div>
+
+      <h3>Propose a test run</h3>
+      <form id="test-run-form">
+        <label>Paths (comma separated, empty = all)
+          <input id="tr-paths" type="text" placeholder="tests">
+        </label>
+        <label>-k keyword
+          <input id="tr-keyword" type="text" placeholder="login and not slow">
+        </label>
+        <button type="submit">Propose run</button>
+      </form>
+      <div id="test-run-result" class="muted"></div>
+    </section>
+
+    <section class="panel wide" aria-labelledby="ap-title">
+      <div class="row">
+        <h2 id="ap-title">Approvals</h2>
+        <select id="status-filter" aria-label="Status filter">
+          <option value="pending" selected>pending</option>
+          <option value="approved">approved</option>
+          <option value="">all</option>
+          <option value="consumed">consumed</option>
+          <option value="rejected">rejected</option>
+          <option value="expired">expired</option>
+        </select>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+      <ul id="approval-list" class="list"></ul>
+    </section>
+
+    <section class="panel wide" aria-labelledby="detail-title">
+      <h2 id="detail-title">Details</h2>
+      <div id="detail" class="muted">Select an approval to review it.</div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
