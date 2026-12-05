@@ -4,7 +4,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 
-from squafix.agents import QAAgent, QARequest, QAResult
+from squafix.agents import DevAgent, DevReviewRequest, DevReviewResult, QAAgent, QARequest, QAResult
 from squafix.core.config import Settings
 from squafix.llm import LLMService
 from squafix.permissions import ApprovalService
@@ -42,3 +42,13 @@ def qa_test_plan(workspace_id: str, body: QARequest, state: State) -> QAResult:
         max_context_chars=settings.ask_context_chars,
     )
     return agent.create_test_plan(body)
+
+
+@router.post("/dev/review", response_model=DevReviewResult)
+def dev_review(workspace_id: str, body: DevReviewRequest, state: State) -> DevReviewResult:
+    """Dev Agent: read-only code review with line-level findings (1 LLM call, changes nothing)."""
+    registry: WorkspaceRegistry = state.registry
+    settings: Settings = state.settings
+    reader = registry.open(workspace_id)
+    agent = DevAgent(workspace_id, reader, state.llm, reader.audit, settings.ask_context_chars)
+    return agent.review(body)

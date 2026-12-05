@@ -135,6 +135,22 @@ risky code such as `subprocess`, network libraries, `eval`/`exec`, file deletion
 `open(..., "w")` (proposed, with warnings for the reviewer). Needs a real model
 (`SQUAFIX_LLM_PROVIDER=claude_code`); with the default mock it returns `503`.
 
+## Dev Agent (M7)
+
+`POST /workspaces/{id}/agents/dev/review`
+
+```json
+{"paths": ["app/discount.py", "app/cart.py"], "focus": "security"}
+```
+
+A **read-only** code review (1 LLM call, up to 10 files): a short `summary` plus
+`findings` (`file`, `line`, `severity` critical/major/minor/info, `category`,
+`title`, `explanation`, `suggestion`), sorted most severe first. Files are read through
+the workspace guard before the call (secrets → `403`) and sent with line numbers.
+Findings about files the model was not shown are dropped (`dropped_findings`), and
+impossible line numbers are cleared. Nothing is changed. To apply a fix, propose it via
+`POST /workspaces/{id}/changes` and approve it.
+
 ## Test runner (M5.1)
 
 | Method | Path | Description |
