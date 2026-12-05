@@ -57,6 +57,14 @@ class Settings(BaseSettings):
     # Max characters of repository context sent with one question.
     ask_context_chars: int = Field(default=60_000, ge=1_000, le=400_000)
 
+    # --- Test runner (M5.1) ---
+    # Interpreter used to run pytest. None = the workspace's .venv/venv python if
+    # present, otherwise the interpreter running SQUAFIX.
+    test_python: str | None = None
+    test_timeout_seconds: int = Field(default=300, ge=10, le=1800)
+    # Max characters of stdout/stderr kept in a report (the tail is kept).
+    test_output_chars: int = Field(default=20_000, ge=1_000, le=200_000)
+
 
 @lru_cache
 def get_settings() -> Settings:

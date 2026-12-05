@@ -2,8 +2,9 @@
 
 **AI-Powered Engineering Copilot** — Build. Test. Deploy. Evolve.
 
-Status: **M5 — QA Agent** (test scenarios + pytest proposals), on top of the LLM layer (M4),
-approved file writes (M3.1), approvals (M3), the read-only API (M2) and the safety layer (M1).
+Status: **M5.1 — approved test runs**: the QA loop (write tests → approve → run → report) is
+complete, on top of the QA agent (M5), LLM layer (M4), approved writes (M3.1), approvals (M3),
+the read-only API (M2) and the safety layer (M1).
 
 ## Setup (WSL2 / Linux)
 
@@ -126,6 +127,26 @@ risky code such as `subprocess`, network libraries, `eval`/`exec`, file deletion
 `open(..., "w")` (proposed, with warnings for the reviewer). Needs a real model
 (`SQUAFIX_LLM_PROVIDER=claude_code`); with the default mock it returns `503`.
 
+## Test runner (M5.1)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/workspaces/{id}/tests/runs` | `{paths?, keyword?, markers?, max_failures?, timeout_seconds?}` → exact command + pending **EXECUTE** approval. Runs nothing. |
+| POST | `/approvals/{id}/apply` | Runs the approved command once and returns a report |
+
+The command is always `<python> -m pytest -q -p no:cacheprovider --color=no --junitxml=<tmp> [args]`
+— never a free-form shell command and never `shell=True`. Paths go through the workspace
+guard (must exist; no secrets, ignored folders, or `-option` injection); `-k`/`-m` accept
+only letters, digits, spaces and `_ - . [ ] ( )`. The run uses the workspace's `.venv`
+python if present, kills the whole process group on timeout, removes secret-looking and
+`SQUAFIX_*` environment variables, writes no `.pytest_cache`/`__pycache__` into the repo,
+and keeps only the tail of the output. Report: `status` (`passed` / `failed` / `no_tests` /
+`error` / `timeout`), counts (from JUnit XML; `xfail` counts as skipped), failing tests with
+messages, and output tails.
+
+> Running tests executes the repository's own test and `conftest.py` code. Approve only
+> commands for repositories you trust.
+
 ## Configuration
 
 All settings use the `SQUAFIX_` prefix (see `.env.example`).
@@ -146,6 +167,9 @@ All settings use the `SQUAFIX_` prefix (see `.env.example`).
 | `SQUAFIX_LLM_TIMEOUT_SECONDS` | `120` | 5–600 |
 | `SQUAFIX_LLM_DAILY_CALL_LIMIT` | `50` | Real LLM calls per UTC day (1–1000) |
 | `SQUAFIX_ASK_CONTEXT_CHARS` | `60000` | Max characters of repo context per question |
+| `SQUAFIX_TEST_PYTHON` | unset | Interpreter for pytest (default: workspace `.venv`, else SQUAFIX's) |
+| `SQUAFIX_TEST_TIMEOUT_SECONDS` | `300` | Default test-run timeout (10–1800) |
+| `SQUAFIX_TEST_OUTPUT_CHARS` | `20000` | Output tail kept per stream (1000–200000) |
 
 ## Security model (M1)
 

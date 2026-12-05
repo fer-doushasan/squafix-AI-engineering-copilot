@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from squafix.core.config import Settings
+from squafix.execution.test_runner import TestRunner
 from squafix.permissions import ApprovalService
 from squafix.workspace.errors import PathNotFoundError
 from squafix.workspace.reader import WorkspaceReader, open_workspace
@@ -58,6 +59,19 @@ class WorkspaceRegistry:
             audit=reader.audit,
             approvals=approvals,
             backup_root=self._settings.backup_dir,
+        )
+
+    def open_runner(self, workspace_id: str, approvals: ApprovalService) -> TestRunner:
+        """Test runner for an approved workspace. Every run needs an EXECUTE approval."""
+        reader = self.open(workspace_id)
+        return TestRunner(
+            workspace_id=workspace_id,
+            guard=reader.guard,
+            audit=reader.audit,
+            approvals=approvals,
+            python=self._settings.test_python,
+            default_timeout=self._settings.test_timeout_seconds,
+            output_chars=self._settings.test_output_chars,
         )
 
     def _unique_id(self, folder_name: str) -> str:

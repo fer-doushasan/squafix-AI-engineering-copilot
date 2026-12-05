@@ -1,8 +1,9 @@
-"""Approved file changes: propose -> (approve) -> diff -> apply.
+"""Approved actions: propose -> (approve) -> apply.
 
-POST /workspaces/{id}/changes   only *proposes*; it never writes.
-POST /approvals/{id}/apply      is the only endpoint that changes a file,
-                                and only with an approved, unused approval.
+POST /workspaces/{id}/changes     proposes a file write; never writes.
+POST /workspaces/{id}/tests/runs  proposes a pytest run; never runs.
+POST /approvals/{id}/apply        the ONLY endpoint that writes a file or runs a
+                                  command, and only with an approved, unused approval.
 """
 
 from typing import Annotated
@@ -10,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request, status
 from pydantic import BaseModel, Field
 
+from squafix.execution import TESTS_RUN_KIND, TestRunIn, TestRunProposal, TestRunReport
 from squafix.permissions import ApprovalService, UnsupportedActionError
 from squafix.workspace.registry import WorkspaceRegistry
 from squafix.workspace.writer import FILE_WRITE_KIND, WorkspaceWriter, WriteProposal, WriteResult
@@ -72,7 +74,23 @@ def approval_diff(approval_id: ApprovalId, approvals: Approvals, registry: Regis
     return DiffOut(approval_id=approval_id, path=target, diff=writer.diff(approval_id))
 
 
-@router.post("/approvals/{approval_id}/apply", response_model=WriteResult)
-def apply_approval(approval_id: ApprovalId, approvals: Approvals, registry: Registry) -> WriteResult:
-    """Perform an APPROVED change (single use). 409 if pending/used/stale."""
-    return _writer_for(approval_id, approvals, registry).apply(approval_id)
+@router.post("/workspaces/{workspace_id}/tests/runs", response_model=TestRunProposal, status_code=status.HTTP_201_CREATED)
+def propose_test_run(
+    workspace_id: str, body: TestRunIn, approvals: Approvals, registry: Registry
+) -> TestRunProposal:
+    """Propose running pytest. Returns the exact command and a pending EXECUTE approval. Runs nothing."""
+    return registry.open_runner(workspace_id, approvals).propose(body)
+
+
+@router.post("/approvals/{approval_id}/apply", response_model=WriteResult | TestRunReport)
+def apply_approval(approval_id: ApprovalId, approvals: Approvals, registry: Registry) -> WriteResult | TestRunReport:
+    """Perform an APPROVED action (single use): a file write or a test run.
+
+    409 if pending / rejected / already used / stale, 410 if expired.
+    """
+    action = approvals.get(approval_id).action
+    if action.kind == FILE_WRITE_KIND:
+        return registry.open_writer(action.workspace_id, approvals).apply(approval_id)
+    if action.kind == TESTS_RUN_KIND:
+        return registry.open_runner(action.workspace_id, approvals).run(approval_id)
+    raise UnsupportedActionError(f"no executor for '{action.kind}' yet")
