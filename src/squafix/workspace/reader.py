@@ -45,6 +45,18 @@ class WalkResult(BaseModel):
     truncated: bool  # True if max_entries was reached
 
 
+class SearchMatch(BaseModel):
+    path: str
+    line: int
+    text: str  # the matching line, trimmed
+
+
+class SearchResult(BaseModel):
+    matches: list[SearchMatch]
+    files_scanned: int
+    truncated: bool  # True if max_results was reached
+
+
 class WorkspaceReader:
     """The ONLY way SQUAFIX reads user files. There are no write methods."""
 
@@ -66,7 +78,37 @@ class WorkspaceReader:
         """Recursively list the whole workspace (one audit event, not one per folder)."""
         return self._audited("workspace.walk", ".", lambda: self._walk(max_entries))
 
+    def search(self, query: str, max_results: int = 50, max_files: int = 5_000) -> SearchResult:
+        """Case-insensitive text search over visible text files (one audit event in total).
+
+        Every file goes through the same guard as read_text: secret, ignored, binary,
+        oversized and escaping files are skipped silently.
+        """
+        return self._audited("workspace.search", ".", lambda: self._search(query, max_results, max_files))
+
     # --- internals -------------------------------------------------------
+
+    def _search(self, query: str, max_results: int, max_files: int) -> SearchResult:
+        needle = query.lower()
+        if not needle.strip():
+            raise WorkspaceError("search query is empty")
+        matches: list[SearchMatch] = []
+        scanned = 0
+        for entry in self._walk(max_files).entries:
+            if entry.is_dir:
+                continue
+            try:
+                file = self._read_text(entry.path)
+            except (WorkspaceError, OSError):
+                continue  # secret / binary / too large / vanished: not searchable
+            scanned += 1
+            for number, line in enumerate(file.content.splitlines(), start=1):
+                if needle in line.lower():
+                    matches.append(SearchMatch(path=file.path, line=number, text=line.strip()[:200]))
+                    if len(matches) >= max_results:
+                        return SearchResult(matches=matches, files_scanned=scanned, truncated=True)
+        return SearchResult(matches=matches, files_scanned=scanned, truncated=False)
+
 
     def _audited(self, action: str, path: str | Path, operation: Callable[[], T]) -> T:
         target = str(path)

@@ -190,3 +190,108 @@ def test_api_errors(client):
     c, ws = client
     assert c.post(f"/workspaces/{ws}/agents/orchestrate", json={"request": "x"}).status_code == 422
     assert c.post("/workspaces/nope/agents/orchestrate", json={"request": "hello"}).status_code == 404
+
+
+# ---------- direct agent choice (no routing LLM call) ----------
+
+from squafix.agents.orchestrator import direct_route, mentioned_paths  # noqa: E402
+
+TREE = {"app/math_utils.py", "app/__init__.py", "README.md", "Dockerfile",
+        "tests/test_math_utils.py", ".github/workflows/ci.yml"}
+DIRS = {"app", "tests", ".github", ".github/workflows"}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("review math_utils please", ["app/math_utils.py"]),
+    ("check app/math_utils.py", ["app/math_utils.py"]),
+    ("is my Dockerfile safe?", ["Dockerfile"]),
+    ("update readme.md", ["README.md"]),
+    ("look at ci.yml", [".github/workflows/ci.yml"]),
+    ("mathutils", []),
+    ("the __init__ file", []),  # dunder stems are too generic to match
+    ("secrets in .env", []),  # only paths from the guarded tree can ever match
+])
+def test_mentioned_paths(text, expected):
+    assert mentioned_paths(text, TREE) == expected
+
+
+def test_mentioned_paths_folders_only_on_their_own():
+    assert mentioned_paths("run tests", TREE, DIRS) == ["tests"]
+    assert mentioned_paths("check app/math_utils.py", TREE, DIRS) == ["app/math_utils.py"]
+
+
+def test_direct_route_shapes():
+    route, extra = direct_route("dev_review", "review math_utils", TREE, DIRS)
+    assert route.action == "dev_review" and route.params["paths"] == ["app/math_utils.py"] and extra == {}
+    route, extra = direct_route("devops_static", "check the Dockerfile and math_utils", TREE, DIRS)
+    assert route.action == "devops_review" and route.params["paths"] == ["Dockerfile"]
+    assert extra == {"use_llm": False}
+    route, _ = direct_route("qa_test_plan", "write tests for math_utils", TREE, DIRS)
+    assert route.params["target_paths"] == ["app/math_utils.py"] and route.params["propose_file"] is True
+    route, _ = direct_route("test_run", "run tests", TREE, DIRS)
+    assert route.params["paths"] == ["tests"]
+    route, _ = direct_route("test_run", "run everything", TREE, DIRS)
+    assert route.params["paths"] == []
+
+
+def test_direct_action_skips_routing_call(reader, audit):
+    seen: list[BaseModel] = []
+    orch, provider = make(reader, audit, "routing must not be called",
+                          {"dev_review": lambda req: seen.append(req) or req})
+    result = orch.route(OrchestrateRequest(request="review src/app.py", action="dev_review", dispatch=True))
+
+    assert provider.calls == []  # the handler's own agent would make its call; routing made none
+    assert result.action == "dev_review" and result.provider == "none" and result.dispatched is True
+    assert isinstance(seen[0], DevReviewRequest) and seen[0].paths == ["src/app.py"]
+
+
+def test_direct_action_without_file_asks_for_one(reader, audit):
+    orch, provider = make(reader, audit, "unused")
+    result = orch.route(OrchestrateRequest(request="review my code", action="dev_review", dispatch=True))
+    assert result.action == "clarify" and "Name the file" in result.message and provider.calls == []
+
+
+def test_direct_action_works_with_default_mock(reader, audit):
+    # no routing call, so the default mock is fine when the agent itself needs no model
+    orch = Orchestrator("repo", reader, LLMService(MockProvider(), audit), audit,
+                        {"test_run": lambda req: req})
+    result = orch.route(OrchestrateRequest(request="run the src tests", action="test_run", dispatch=True))
+    assert result.action == "test_run" and result.params["paths"] == ["src"]
+
+
+def test_model_cannot_turn_off_llm_but_code_can(reader, audit):
+    # use_llm is not an allowed model param; only devops_static (code) sets it
+    params, _ = ground_params("devops_review", {"use_llm": False, "paths": []}, FILES, FOLDERS)
+    assert "use_llm" not in params
+
+
+def test_api_direct_devops_static_makes_no_llm_call(client):
+    c, ws = client
+    provider = c.app.state.llm.provider
+    before = len(provider.calls)
+    r = c.post(f"/workspaces/{ws}/agents/orchestrate",
+               json={"request": "check docker files", "action": "devops_static", "dispatch": True})
+    # sample repo has no Docker/CI files: the agent explains that (400), still without any LLM call
+    assert r.status_code == 400 and "no Dockerfile" in r.json()["detail"]
+    assert len(provider.calls) == before
+    assert c.post(f"/workspaces/{ws}/agents/orchestrate",
+                  json={"request": "hello", "action": "delete_repo"}).status_code == 422
+
+
+def test_big_repo_paths_beyond_prompt_tree_still_match(tmp_path, audit):
+    from squafix.workspace import AccessPolicy, WorkspaceGuard, WorkspaceReader
+
+    repo = tmp_path / "big"
+    (repo / "aaa").mkdir(parents=True)
+    for i in range(450):  # pushes app/ past the 400 entries shown to the model
+        (repo / "aaa" / f"f{i:03}.txt").write_text("x\n")
+    (repo / "app" / "Http").mkdir(parents=True)
+    (repo / "app" / "Http" / "PaymentController.php").write_text("<?php\n")
+    (repo / "vendor" / "lib").mkdir(parents=True)
+    (repo / "vendor" / "lib" / "PaymentController.php").write_text("<?php\n")
+    reader = WorkspaceReader(WorkspaceGuard(repo, AccessPolicy()), audit)
+
+    orch, provider = make(reader, audit, "unused")
+    result = orch.route(OrchestrateRequest(request="review PaymentController", action="dev_review"))
+    assert result.params["paths"] == ["app/Http/PaymentController.php"]  # vendor/ is ignored
+    assert provider.calls == []

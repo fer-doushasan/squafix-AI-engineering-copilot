@@ -53,7 +53,9 @@ async function api(method, path, body) {
   if (!response.ok) {
     const detail = data && (data.detail || data.error);
     const message = typeof detail === "string" ? detail : JSON.stringify(detail);
-    throw new Error(`${response.status}: ${message || response.statusText}`);
+    const error = new Error(`${response.status}: ${message || response.statusText}`);
+    error.auth = response.status === 401;  // the token form already explains this one
+    throw error;
   }
   return data;
 }
@@ -95,6 +97,7 @@ async function loadStatus() {
     const usage = llm.daily_limit ? ` (${llm.calls_today}/${llm.daily_limit} today)` : "";
     replace("status", `${health.app} v${health.version} · ${health.env} · LLM: ${llm.provider}${usage}`);
   } catch (err) {
+    if (err.auth) return;  // keep the "enter the API token" message from showTokenForm
     replace("status", `offline: ${err.message}`);
   }
 }
@@ -283,6 +286,190 @@ async function analyzeFailures(approvalId, button, target) {
   }
 }
 
+// ---------- chat (orchestrator) ----------
+
+const ACTION_LABELS = {
+  ask: "Answer", dev_review: "Dev Agent · code review", devops_review: "DevOps Agent · Docker/CI review",
+  qa_test_plan: "QA Agent · test plan", test_run: "Test run proposal", clarify: "Need more detail",
+};
+
+function chatMessage(cls, children) {
+  const log = document.getElementById("chat-log");
+  if (log.firstElementChild && log.firstElementChild.classList.contains("muted")) log.replaceChildren();
+  const node = el("div", { class: `msg ${cls}` }, children);
+  log.append(node);
+  log.scrollTop = log.scrollHeight;
+  return node;
+}
+
+function reviewButton(approvalId, label) {
+  return el("div", { class: "actions" }, [
+    el("button", { text: label, onclick: async () => {
+      document.getElementById("status-filter").value = "pending";
+      await loadApprovals();
+      await showApproval(approvalId);
+      document.getElementById("detail").scrollIntoView({ behavior: "smooth" });
+    } }),
+  ]);
+}
+
+function findingList(findings) {
+  if (!findings.length) return el("div", { class: "muted", text: "No findings." });
+  return el("div", {}, findings.map((f) => el("div", { class: "finding" }, [
+    badge(f.severity, f.severity),
+    el("strong", { text: f.title }),
+    el("div", { class: "muted", text: `${f.file}${f.line ? ":" + f.line : ""} · ${f.category} · ${f.source}` }),
+    f.suggestion ? el("div", { text: `→ ${f.suggestion}` }) : null,
+  ])));
+}
+
+function agentResult(action, r) {
+  if (action === "ask") {
+    return [el("div", { class: "answer", text: r.answer }),
+            el("div", { class: "muted", text: `files used: ${r.files_used.join(", ") || "none"}` })];
+  }
+  if (action === "dev_review" || action === "devops_review") {
+    return [el("div", { class: "answer", text: r.summary }), findingList(r.findings),
+            el("div", { class: "muted", text: `files reviewed: ${r.files_reviewed.join(", ")}` })];
+  }
+  if (action === "qa_test_plan") {
+    const nodes = [el("div", {}, r.scenarios.map((s) => el("div", { class: "finding" }, [
+      badge(s.priority, s.priority === "high" ? "major" : s.priority === "medium" ? "minor" : ""),
+      el("strong", { text: `${s.id} ${s.title}` }),
+      el("div", { class: "muted", text: `${s.type}${s.expected ? " · expected: " + s.expected : ""}` }),
+    ])))];
+    if (r.notes) nodes.push(el("div", { class: "answer", text: r.notes }));
+    if (r.approval) {
+      nodes.push(el("div", { text: `Test file ${r.test_path} proposed — not written yet.` }));
+      nodes.push(reviewButton(r.approval.id, "Review the test file (diff) →"));
+    } else if (r.not_proposed_reason) {
+      nodes.push(el("div", { class: "error-box", text: `Not proposed: ${r.not_proposed_reason}` }));
+    }
+    return nodes;
+  }
+  if (action === "test_run") {
+    return [el("div", { text: "Test run proposed — nothing has run yet." }),
+            el("pre", { text: r.command.join(" ") }),
+            reviewButton(r.approval.id, "Review the test run →")];
+  }
+  return [el("pre", { text: JSON.stringify(r, null, 2) })];
+}
+
+function orchestrationView(r) {
+  const nodes = [el("div", {}, [
+    badge(ACTION_LABELS[r.action] || r.action, r.action === "clarify" ? "clarify" : "action"),
+    el("span", { class: "muted", text: r.reason }),
+  ])];
+  if (r.action === "clarify") {
+    nodes.push(el("div", { class: "answer", text: r.message }));
+  } else if (r.dispatched && r.result) {
+    nodes.push(...agentResult(r.action, r.result));
+  } else {
+    nodes.push(el("div", { text: "Plan only (the agent was not run). Tick \"Run the chosen agent\" to run it." }));
+    nodes.push(el("pre", { text: `${r.endpoint}\n${JSON.stringify(r.params, null, 2)}` }));
+  }
+  if (r.dropped_paths.length) {
+    nodes.push(el("div", { class: "muted", text: `ignored (not in workspace): ${r.dropped_paths.join(", ")}` }));
+  }
+  return nodes;
+}
+
+// What each agent choice costs, shown under the chat box.
+const MODE_COST = {
+  agent: () => "Agent: works in steps (reads, searches, then proposes) · 1 LLM call per step, up to 6 · slowest",
+  auto: (dispatch) => dispatch ? "Auto: 2 LLM calls (pick the agent, then run it) · slowest"
+                               : "Auto, plan only: 1 LLM call · nothing is run",
+  ask: () => "Ask: 1 LLM call · name files in your message to include them",
+  dev_review: () => "Review code: 1 LLM call · name the file(s), e.g. app/main.py",
+  qa_test_plan: () => "Write tests: 1 LLM call · name the source file; the test file is only proposed",
+  devops_review: () => "Docker/CI: 1 LLM call + free static checks · no file named = finds them",
+  devops_static: () => "Docker/CI (free): static checks only · 0 LLM calls · instant",
+  test_run: () => "Run tests: 0 LLM calls · only proposes the run; you approve it below",
+};
+
+function chatMode() {
+  return document.querySelector('input[name="mode"]:checked').value;
+}
+
+function updateChatCost() {
+  const mode = chatMode();
+  const dispatch = document.getElementById("chat-dispatch");
+  dispatch.disabled = mode !== "auto";  // a picked agent always runs; agent mode has its own loop
+  dispatch.parentElement.classList.toggle("disabled", dispatch.disabled);
+  replace("chat-cost", `${MODE_COST[mode](dispatch.checked)} · Enter = send, Shift+Enter = new line`);
+}
+
+const RUN_STATUS = { finished: "finished", max_steps: "step limit reached", stopped: "stopped" };
+
+function agentRunView(r) {
+  const nodes = [
+    el("div", {}, [
+      badge(`Agent · ${RUN_STATUS[r.status] || r.status}`, r.status === "finished" ? "action" : "clarify"),
+      el("span", { class: "muted", text: `${r.steps.length} steps · ${r.llm_calls} LLM calls` }),
+    ]),
+    el("div", { class: "answer", text: r.summary }),
+  ];
+  for (const p of r.proposals) {
+    nodes.push(el("div", { class: "finding" }, [
+      badge(p.kind === "tests.run" ? "execute" : "write", p.kind === "tests.run" ? "execute" : "write"),
+      el("strong", { text: `${p.target} ` }),
+      el("span", { class: "muted", text: p.summary }),
+      reviewButton(p.approval_id, "Review →"),
+    ]));
+  }
+  const details = el("details", {}, [el("summary", { text: "Show the steps" })]);
+  for (const s of r.steps) {
+    const args = Object.keys(s.args).length ? " " + JSON.stringify(s.args) : "";
+    details.append(el("div", { class: "finding" }, [
+      badge(`${s.index}. ${s.tool}`, s.ok ? "" : "failed"),
+      el("span", { text: s.thought }),
+      args ? el("div", { class: "muted", text: args.trim() }) : null,
+      s.observation ? el("pre", { text: s.observation }) : null,
+    ]));
+  }
+  nodes.push(details);
+  return nodes;
+}
+
+async function sendChat(event) {
+  event.preventDefault();
+  if (!state.workspace) return;
+  const input = document.getElementById("chat-input");
+  const request = input.value.trim();
+  if (request.length < 3) return;
+  const mode = chatMode();
+  const dispatch = mode !== "auto" || document.getElementById("chat-dispatch").checked;
+  const button = document.getElementById("chat-send");
+  const body = { request, dispatch };
+  if (mode !== "auto" && mode !== "agent") body.action = mode;
+
+  chatMessage("user", [el("span", { text: request })]);
+  const waiting = mode === "agent" ? "working in steps… (can take 30–90 seconds)"
+    : mode === "auto" && dispatch ? "thinking… (picking the agent, then running it)"
+    : mode === "devops_static" || mode === "test_run" ? "working…" : "thinking…";
+  const reply = chatMessage("bot", [el("span", { class: "muted", text: waiting })]);
+  input.value = "";
+  button.disabled = true;
+  const started = performance.now();
+  try {
+    const ws = encodeURIComponent(state.workspace);
+    const r = mode === "agent"
+      ? await api("POST", `/workspaces/${ws}/agents/run`, { goal: request, max_steps: 6 })
+      : await api("POST", `/workspaces/${ws}/agents/orchestrate`, body);
+    reply.replaceChildren(...(mode === "agent" ? agentRunView(r) : orchestrationView(r)));
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    reply.append(el("div", { class: "muted", text: `took ${seconds}s` }));
+    if ((r.dispatched && r.result && r.result.approval) || (r.proposals && r.proposals.length)) loadApprovals();
+    loadStatus();  // LLM call counter
+  } catch (err) {
+    reply.replaceChildren(errorBox(err));
+  } finally {
+    button.disabled = false;
+    input.focus();
+    document.getElementById("chat-log").scrollTop = document.getElementById("chat-log").scrollHeight;
+  }
+}
+
 // ---------- test run proposal ----------
 
 async function proposeTestRun(event) {
@@ -312,6 +499,16 @@ document.getElementById("workspace-select").addEventListener("change", (e) => {
 document.getElementById("status-filter").addEventListener("change", loadApprovals);
 document.getElementById("refresh").addEventListener("click", () => { loadStatus(); loadApprovals(); });
 document.getElementById("test-run-form").addEventListener("submit", proposeTestRun);
+document.getElementById("chat-form").addEventListener("submit", sendChat);
+document.getElementById("chat-modes").addEventListener("change", updateChatCost);
+document.getElementById("chat-dispatch").addEventListener("change", updateChatCost);
+updateChatCost();
+document.getElementById("chat-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    document.getElementById("chat-form").requestSubmit();
+  }
+});
 document.getElementById("token-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const input = document.getElementById("token-input");

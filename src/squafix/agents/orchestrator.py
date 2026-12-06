@@ -12,6 +12,7 @@ chosen agent may create a *pending* approval (a test file or a test run); that s
 needs /approvals/{id}/approve and /approvals/{id}/apply by a human.
 """
 
+import re
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -29,7 +30,8 @@ from squafix.workspace import WorkspaceReader
 
 AGENT = "orchestrator"
 AGENT_NAME = "orchestrator"
-TREE_MAX_ENTRIES = 400
+TREE_MAX_ENTRIES = 400  # entries shown to the model
+GROUND_MAX_ENTRIES = 5_000  # entries paths are matched/validated against
 
 Action = Literal["ask", "qa_test_plan", "dev_review", "devops_review", "test_run"]
 Outcome = Literal["ask", "qa_test_plan", "dev_review", "devops_review", "test_run", "clarify"]
@@ -82,13 +84,22 @@ params: {"paths": [those files, ...] or [] to find them automatically, "focus": 
 - "clarify": the request is unclear, unsafe, or fits none of the actions. params: {}
 
 Rules:
-- Only use paths that appear in <file_tree>, written exactly as shown. Never invent paths.
+- Only use paths that appear in <file_tree>, written exactly as shown. Never invent paths. \
+If the tree is truncated, you may also use a full path the user wrote; SQUAFIX checks it.
 - Prefer few, relevant files (at most 10).
 - Nothing you choose is executed automatically; a human approves every write and test run.
+- You do not know how SQUAFIX itself is built or configured (model, provider, SDKs, keys). \
+Never make claims about it. If the user asks about SQUAFIX itself, use "clarify" and say that \
+the SQUAFIX README and GET /llm/status describe its setup.
 
 Respond with ONLY one JSON object, no prose and no markdown fences:
 {"action": "<name>", "reason": "<one sentence: why this action>", "params": {...}, \
 "message": "<for clarify: the question to ask the user; otherwise empty>"}"""
+
+
+# Agents a user can pick directly (no routing LLM call). "devops_static" = DevOps review
+# with static checks only (no LLM call at all).
+DirectAction = Literal["ask", "qa_test_plan", "dev_review", "devops_review", "devops_static", "test_run"]
 
 
 class OrchestrateRequest(BaseModel):
@@ -97,6 +108,11 @@ class OrchestrateRequest(BaseModel):
         default=False,
         description="False = return the routing plan only (1 LLM call). True = also run the chosen "
         "agent, which only proposes (pending approvals) and may make 1 more LLM call.",
+    )
+    action: DirectAction | None = Field(
+        default=None,
+        description="Pick the agent yourself: skips the routing LLM call. File names are taken from "
+        "the request by matching them against the workspace file tree.",
     )
 
 
@@ -139,34 +155,30 @@ class Orchestrator:
         self.handlers = handlers or {}  # action -> callable that runs the (propose-only) agent
 
     def route(self, req: OrchestrateRequest) -> OrchestrateResult:
-        require_real_model(self.llm, AGENT)
-        walk = self.reader.walk(max_entries=TREE_MAX_ENTRIES)  # guarded: secrets never listed
+        if req.action is None:
+            require_real_model(self.llm, AGENT)
+        walk = self.reader.walk(max_entries=GROUND_MAX_ENTRIES)  # guarded: secrets never listed
         files = {e.path for e in walk.entries if not e.is_dir}
         folders = {e.path for e in walk.entries if e.is_dir}
-        tree = "\n".join(e.path + ("/" if e.is_dir else "") for e in walk.entries)
 
-        prompt = (
-            f'<file_tree truncated="{str(walk.truncated).lower()}">\n{tree}\n</file_tree>\n\n'
-            f"<request>\n{req.request.strip()}\n</request>\n\nChoose one action."
-        )
-        response = self.llm.complete(
-            LLMRequest(system=SYSTEM_PROMPT, prompt=prompt), purpose=f"orchestrate:{self.workspace_id}"
-        )
-        try:
-            route = _ModelRoute.model_validate(extract_json_object(response.text, AGENT))
-        except ValidationError:
-            raise LLMResponseError(f"{AGENT}: routing JSON has the wrong shape") from None
+        extra: dict[str, Any] = {}
+        if req.action is not None:
+            route, extra = direct_route(req.action, req.request, files, folders)
+            provider, duration_ms = "none", 0
+        else:
+            route, provider, duration_ms = self._llm_route(req, walk)
 
         def result(**kw: Any) -> OrchestrateResult:
             base: dict[str, Any] = dict(
                 action=route.action, reason=route.reason, message=route.message, params={},
                 endpoint=None, dropped_paths=[], dispatched=False, result=None,
-                provider=response.provider, duration_ms=response.duration_ms,
+                provider=provider, duration_ms=duration_ms,
             )
             base.update(kw)
             self.audit.record(
                 "agent.orchestrator.route", self.workspace_id, "allowed",
-                f"action={base['action']} dispatched={base['dispatched']} dropped={len(base['dropped_paths'])}",
+                f"action={base['action']} direct={req.action is not None} dispatched={base['dispatched']} "
+                f"dropped={len(base['dropped_paths'])}",
             )
             return OrchestrateResult(**base)
 
@@ -174,15 +186,17 @@ class Orchestrator:
             return result(message=route.message or "Please describe what you want in more detail.")
 
         params, dropped = ground_params(route.action, route.params, files, folders)
+        params.update(extra)  # set by code, never by the model (e.g. use_llm=False)
         model_cls, endpoint = ACTIONS[route.action]
         try:
             validated = model_cls.model_validate(params)
         except ValidationError as exc:
             problem = "; ".join(e["msg"] for e in exc.errors()[:3])
+            hint = ("Name the file in your message, e.g. 'app/main.py'." if req.action
+                    else "Which files should I use?")
             return result(
                 action="clarify", dropped_paths=dropped,
-                message=f"I picked '{route.action}' but could not fill it in ({problem}). "
-                "Which files should I use?",
+                message=f"I picked '{route.action}' but could not fill it in ({problem}). {hint}",
             )
 
         endpoint = endpoint.replace("{id}", self.workspace_id)
@@ -198,6 +212,24 @@ class Orchestrator:
             params=clean, endpoint=endpoint, dropped_paths=dropped,
             dispatched=True, result=outcome.model_dump(mode="json"),
         )
+
+    def _llm_route(self, req: OrchestrateRequest, walk: Any) -> tuple["_ModelRoute", str, int]:
+        """One LLM call that picks the action and its parameters."""
+        shown = walk.entries[:TREE_MAX_ENTRIES]
+        truncated = walk.truncated or len(walk.entries) > len(shown)
+        tree = "\n".join(e.path + ("/" if e.is_dir else "") for e in shown)
+        prompt = (
+            f'<file_tree truncated="{str(truncated).lower()}">\n{tree}\n</file_tree>\n\n'
+            f"<request>\n{req.request.strip()}\n</request>\n\nChoose one action."
+        )
+        response = self.llm.complete(
+            LLMRequest(system=SYSTEM_PROMPT, prompt=prompt), purpose=f"orchestrate:{self.workspace_id}"
+        )
+        try:
+            route = _ModelRoute.model_validate(extract_json_object(response.text, AGENT))
+        except ValidationError:
+            raise LLMResponseError(f"{AGENT}: routing JSON has the wrong shape") from None
+        return route, response.provider, response.duration_ms
 
 
 def ground_params(
@@ -227,3 +259,62 @@ def ground_params(
             dropped.append(str(item))
     params[field] = kept
     return params, dropped
+
+
+DIRECT_REASON = "You picked this agent; no routing call was made."
+MAX_MENTIONED = 10
+
+
+def mentioned_paths(text: str, files: set[str], folders: set[str] | None = None) -> list[str]:
+    """Workspace paths named in `text`: a full path, a file name, or a file stem as a whole word.
+
+    Deterministic (no LLM). Only paths from the guarded tree can match, so nothing invented or
+    secret can come out. Full-path matches come first; at most MAX_MENTIONED are returned.
+    """
+    lowered = text.lower()
+    exact: list[str] = []
+    loose: list[str] = []
+    for path in sorted(files | (folders or set())):
+        p = path.lower()
+        name = p.rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0] if "." in name.lstrip(".") else name
+        if re.search(rf"(?<![\w./-]){re.escape(p)}(?![\w/-])", lowered):
+            exact.append(path)
+        elif re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w/-])", lowered) or (
+            len(stem) >= 3 and not stem.startswith("_")
+            and re.search(rf"(?<![\w./-]){re.escape(stem)}(?![\w/-])", lowered)
+        ):
+            loose.append(path)
+    return [*exact, *loose][:MAX_MENTIONED]
+
+
+def direct_route(
+    action: str, request: str, files: set[str], folders: set[str]
+) -> tuple[_ModelRoute, dict[str, Any]]:
+    """Build the route for an agent the user picked, without an LLM call.
+
+    Returns (route, extra_params). extra_params are set by code after grounding.
+    """
+    text = request.strip()
+    if action == "ask":
+        return _ModelRoute(action="ask", reason=DIRECT_REASON,
+                           params={"question": text, "paths": mentioned_paths(text, files)}), {}
+    if action == "qa_test_plan":
+        targets = [p for p in mentioned_paths(text, files) if not p.rsplit("/", 1)[-1].startswith("test_")][:5]
+        return _ModelRoute(action="qa_test_plan", reason=DIRECT_REASON,
+                           params={"requirement": text, "target_paths": targets, "propose_file": bool(targets)}), {}
+    if action == "dev_review":
+        return _ModelRoute(action="dev_review", reason=DIRECT_REASON,
+                           params={"paths": mentioned_paths(text, files), "focus": text}), {}
+    if action in {"devops_review", "devops_static"}:
+        from squafix.agents.devops_checks import devops_kind  # local: keeps imports one-directional
+
+        paths = [p for p in mentioned_paths(text, files) if devops_kind(p) is not None]
+        extra = {"use_llm": False} if action == "devops_static" else {}
+        return _ModelRoute(action="devops_review", reason=DIRECT_REASON,
+                           params={"paths": paths, "focus": text}), extra
+    if action == "test_run":
+        paths = [p for p in mentioned_paths(text, files, folders)
+                 if p in folders or p.rsplit("/", 1)[-1].startswith("test_") or p.endswith("_test.py")]
+        return _ModelRoute(action="test_run", reason=DIRECT_REASON, params={"paths": paths}), {}
+    raise ValueError(f"unknown direct action: {action}")

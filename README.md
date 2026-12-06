@@ -39,6 +39,12 @@ uvicorn squafix.main:app --reload
 pytest
 ```
 
+CI (`.github/workflows/ci.yml`) runs on every push and pull request: the test suite on
+Python 3.12 with the mock LLM (no model calls, no secrets), then
+`scripts/devops_self_check.py`, which applies the DevOps Agent's static rules to this
+repository's own workflow and container files and fails on critical or major findings.
+The workflow uses a read-only token and actions pinned to commit SHAs.
+
 ## API (M2, read-only)
 
 | Method | Path | Description |
@@ -178,6 +184,35 @@ known parameters of that action are kept; paths not in the file tree are dropped
 and if they fail (for example no valid files left) the answer becomes `clarify` instead of
 calling the agent. The audit log records the chosen action, never the request text.
 
+**Pick the agent yourself** (faster): add `"action"` (`ask`, `dev_review`, `qa_test_plan`,
+`devops_review`, `devops_static` or `test_run`) and the routing LLM call is skipped. File
+names are taken from the request by matching it against the workspace file tree (full path,
+file name, or file stem as a whole word), without any model; `devops_static` runs the DevOps
+static checks only, with no LLM call at all. The dashboard's "Ask SQUAFIX" panel offers these
+as buttons next to **Auto**.
+
+## Agent mode (M10)
+
+`POST /workspaces/{id}/agents/run`
+
+```json
+{"goal": "Make add() reject non-number inputs and propose the change", "max_steps": 6}
+```
+
+Works towards a goal in **several steps** (design: [docs/agent-mode.md](docs/agent-mode.md)).
+Each step is one LLM call that picks one tool from a closed set: `list_dir`, `read_file`,
+`search`, `devops_check` (read-only, through the workspace guard), `propose_change`,
+`propose_test_run` (create **pending** approvals only) and `finish`. There is no tool to
+approve, apply, run commands or use the network.
+
+Limits are enforced in code: `max_steps` (default 6, at most 12; every step counts toward
+the daily LLM limit), at most 3 proposals per run, trimmed observations and history, a
+repeated identical call stops the run, and three failed tool calls in a row stop it. Bad
+tool calls are shown to the model so it can correct itself. The response has `status`
+(`finished` / `max_steps` / `stopped`), `summary`, the `steps` trace, the `proposals`
+created, and `llm_calls`. The audit log records each step's tool, never contents or the goal.
+In the dashboard, pick **Agent (multi-step)** in "Ask SQUAFIX".
+
 ## DevOps Agent (M9)
 
 `POST /workspaces/{id}/agents/devops/review`
@@ -302,12 +337,13 @@ Done:
 - [x] M8 — AI Orchestrator: route a natural-language request to a fixed set of agent
       actions (ask, QA test plan, Dev review, test-run proposal); proposes only, never executes
 - [x] M9 — DevOps Agent: review Dockerfile, GitHub Actions and docker-compose files (read-only)
+- [x] M10 — Agent mode: multi-step runs with read-only tools and proposals only
 
 Next:
 
 - [x] Hardening — API token auth
-- [ ] Hardening — Docker sandbox for test runs, Codex (ChatGPT Plus) provider,
-      CI workflow for SQUAFIX itself
+- [x] Hardening — CI workflow for SQUAFIX itself
+- [ ] Hardening — Docker sandbox for test runs, Codex (ChatGPT Plus) provider
 
 Later (not before local use is solid):
 

@@ -14,6 +14,8 @@ from squafix.workspace.policy import AccessPolicy
 from squafix.workspace.reader import (
     DirEntry,
     FileContent,
+    SearchMatch,
+    SearchResult,
     WalkResult,
     WorkspaceReader,
     open_workspace,
@@ -28,6 +30,8 @@ __all__ = [
     "NotTextFileError",
     "PathNotFoundError",
     "StaleFileError",
+    "SearchMatch",
+    "SearchResult",
     "WalkResult",
     "WorkspaceError",
     "WorkspaceGuard",

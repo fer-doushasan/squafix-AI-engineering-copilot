@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SQUAFIX Dashboard</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <header>
@@ -36,6 +36,35 @@
       <div id="test-run-result" class="muted"></div>
     </section>
 
+    <section class="panel wide" aria-labelledby="chat-title">
+      <h2 id="chat-title">Ask SQUAFIX</h2>
+      <div id="chat-log" class="chat-log" aria-live="polite">
+        <div class="muted">Write what you want in plain language. The orchestrator picks the right agent:
+          ask a question, review code, review Docker/CI files, write tests, or run tests.</div>
+      </div>
+      <form id="chat-form" class="chat-form">
+        <fieldset id="chat-modes" class="chips">
+          <legend class="muted">Agent</legend>
+          <label><input type="radio" name="mode" value="auto" checked><span>Auto</span></label>
+          <label><input type="radio" name="mode" value="agent"><span>Agent (multi-step)</span></label>
+          <label><input type="radio" name="mode" value="ask"><span>Ask</span></label>
+          <label><input type="radio" name="mode" value="dev_review"><span>Review code</span></label>
+          <label><input type="radio" name="mode" value="qa_test_plan"><span>Write tests</span></label>
+          <label><input type="radio" name="mode" value="devops_review"><span>Docker/CI</span></label>
+          <label><input type="radio" name="mode" value="devops_static"><span>Docker/CI (free)</span></label>
+          <label><input type="radio" name="mode" value="test_run"><span>Run tests</span></label>
+        </fieldset>
+        <textarea id="chat-input" rows="2" minlength="3" maxlength="2000" required
+          placeholder="e.g. write tests for math_utils · review app/math_utils.py · is my Dockerfile safe?"></textarea>
+        <div class="chat-controls">
+          <label class="inline"><input id="chat-dispatch" type="checkbox" checked>
+            Run the chosen agent (agents only propose: you still approve every change)</label>
+          <button id="chat-send" type="submit">Send</button>
+        </div>
+      </form>
+      <div id="chat-cost" class="muted"></div>
+    </section>
+
     <section class="panel wide" aria-labelledby="ap-title">
       <div class="row">
         <h2 id="ap-title">Approvals</h2>
@@ -58,6 +87,6 @@
     </section>
   </main>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

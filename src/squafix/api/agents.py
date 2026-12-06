@@ -6,6 +6,9 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from squafix.agents import (
+    AgentRunner,
+    AgentRunRequest,
+    AgentRunResult,
     DevAgent,
     DevReviewRequest,
     DevOpsAgent,
@@ -85,6 +88,30 @@ def devops_review(workspace_id: str, body: DevOpsReviewRequest, state: State) ->
     review. Empty `paths` = find those files automatically. Nothing is built or changed.
     """
     return _devops_agent(workspace_id, state).review(body)
+
+
+@router.post("/run", response_model=AgentRunResult)
+def agent_run(workspace_id: str, body: AgentRunRequest, state: State) -> AgentRunResult:
+    """Agent mode: work towards a goal in several steps (1 LLM call per step, max 12).
+
+    Tools: list_dir, read_file, search, devops_check (read-only), propose_change and
+    propose_test_run (PENDING approvals only), finish. Nothing is written or run here;
+    every proposal still needs /approvals/{id}/approve and /approvals/{id}/apply.
+    """
+    registry: WorkspaceRegistry = state.registry
+    approvals: ApprovalService = state.approvals
+    reader = registry.open(workspace_id)
+    writer = registry.open_writer(workspace_id, approvals)
+    runner = registry.open_runner(workspace_id, approvals)
+    return AgentRunner(
+        workspace_id=workspace_id,
+        reader=reader,
+        llm=state.llm,
+        audit=reader.audit,
+        propose_write=lambda path, content, summary: writer.propose(path, content, summary, requested_by="agent"),
+        propose_tests=runner.propose,
+        max_context_chars=state.settings.ask_context_chars,
+    ).run(body)
 
 
 @router.post("/orchestrate", response_model=OrchestrateResult)

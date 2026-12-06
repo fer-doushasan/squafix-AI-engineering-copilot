@@ -8,10 +8,10 @@ from pydantic import BaseModel, Field
 DEFAULT_IGNORED_DIRS: frozenset[str] = frozenset(
     {
         ".git", ".hg", ".svn",
-        "node_modules",
+        "node_modules", "vendor",  # JS / PHP (Composer) / Go dependencies
         ".venv", "venv", "env",
         "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
-        "build", "dist", ".next", ".nuxt", "coverage", "htmlcov",
+        "build", "dist", ".next", ".nuxt", ".output", "coverage", "htmlcov",
         ".idea", ".vscode",
     }
 )

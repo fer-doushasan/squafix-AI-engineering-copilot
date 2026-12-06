@@ -77,7 +77,8 @@ def test_html_has_no_inline_script_or_handlers():
 
 def test_html_references_existing_assets():
     for asset in re.findall(r'(?:src|href)="([^"]+)"', INDEX_HTML):
-        assert (STATIC_DIR / asset).is_file(), asset
+        path = asset.split("?", 1)[0]  # "?v=3" is a cache-busting version, not part of the file name
+        assert (STATIC_DIR / path).is_file(), asset
 
 
 def test_js_calls_only_existing_api_routes(client: TestClient):
