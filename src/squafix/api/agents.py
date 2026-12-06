@@ -3,9 +3,22 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel
 
-from squafix.agents import DevAgent, DevReviewRequest, DevReviewResult, QAAgent, QARequest, QAResult
+from squafix.agents import (
+    DevAgent,
+    DevReviewRequest,
+    DevReviewResult,
+    OrchestrateRequest,
+    OrchestrateResult,
+    Orchestrator,
+    QAAgent,
+    QARequest,
+    QAResult,
+)
+from squafix.assistant import AskRequest, ask_repo
 from squafix.core.config import Settings
+from squafix.execution import TestRunIn
 from squafix.llm import LLMService
 from squafix.permissions import ApprovalService
 from squafix.workspace.registry import WorkspaceRegistry
@@ -20,6 +33,26 @@ def get_state(request: Request) -> Any:
 State = Annotated[Any, Depends(get_state)]
 
 
+def _qa_agent(workspace_id: str, state: Any) -> QAAgent:
+    registry: WorkspaceRegistry = state.registry
+    approvals: ApprovalService = state.approvals
+    settings: Settings = state.settings
+    reader = registry.open(workspace_id)
+    return QAAgent(
+        workspace_id=workspace_id,
+        reader=reader,
+        writer=registry.open_writer(workspace_id, approvals),
+        llm=state.llm,
+        audit=reader.audit,
+        max_context_chars=settings.ask_context_chars,
+    )
+
+
+def _dev_agent(workspace_id: str, state: Any) -> DevAgent:
+    reader = state.registry.open(workspace_id)
+    return DevAgent(workspace_id, reader, state.llm, reader.audit, state.settings.ask_context_chars)
+
+
 @router.post("/qa/test-plan", response_model=QAResult)
 def qa_test_plan(workspace_id: str, body: QARequest, state: State) -> QAResult:
     """QA Agent: test scenarios + a pytest file proposal (pending approval).
@@ -27,28 +60,42 @@ def qa_test_plan(workspace_id: str, body: QARequest, state: State) -> QAResult:
     Nothing is written and no test is run. Review `diff` and `code_check.warnings`,
     then approve and apply via /approvals/{id}/approve and /approvals/{id}/apply.
     """
-    registry: WorkspaceRegistry = state.registry
-    approvals: ApprovalService = state.approvals
-    llm: LLMService = state.llm
-    settings: Settings = state.settings
-
-    reader = registry.open(workspace_id)
-    agent = QAAgent(
-        workspace_id=workspace_id,
-        reader=reader,
-        writer=registry.open_writer(workspace_id, approvals),
-        llm=llm,
-        audit=reader.audit,
-        max_context_chars=settings.ask_context_chars,
-    )
-    return agent.create_test_plan(body)
+    return _qa_agent(workspace_id, state).create_test_plan(body)
 
 
 @router.post("/dev/review", response_model=DevReviewResult)
 def dev_review(workspace_id: str, body: DevReviewRequest, state: State) -> DevReviewResult:
     """Dev Agent: read-only code review with line-level findings (1 LLM call, changes nothing)."""
+    return _dev_agent(workspace_id, state).review(body)
+
+
+@router.post("/orchestrate", response_model=OrchestrateResult)
+def orchestrate(workspace_id: str, body: OrchestrateRequest, state: State) -> OrchestrateResult:
+    """AI Orchestrator: route a plain-language request to ONE agent action (1 LLM call).
+
+    `dispatch=false` (default) returns the chosen action and its parameters only.
+    `dispatch=true` also runs that agent, which only proposes: a test file or a test
+    run becomes a *pending* approval. Nothing is written or executed here.
+    """
     registry: WorkspaceRegistry = state.registry
-    settings: Settings = state.settings
+    llm: LLMService = state.llm
     reader = registry.open(workspace_id)
-    agent = DevAgent(workspace_id, reader, state.llm, reader.audit, settings.ask_context_chars)
-    return agent.review(body)
+
+    def ask(req: BaseModel) -> BaseModel:
+        assert isinstance(req, AskRequest)
+        return ask_repo(workspace_id, req, reader, llm, state.settings.ask_context_chars)
+
+    def qa(req: BaseModel) -> BaseModel:
+        assert isinstance(req, QARequest)
+        return _qa_agent(workspace_id, state).create_test_plan(req)
+
+    def dev(req: BaseModel) -> BaseModel:
+        assert isinstance(req, DevReviewRequest)
+        return _dev_agent(workspace_id, state).review(req)
+
+    def test_run(req: BaseModel) -> BaseModel:
+        assert isinstance(req, TestRunIn)
+        return registry.open_runner(workspace_id, state.approvals).propose(req)  # proposes; runs nothing
+
+    handlers = {"ask": ask, "qa_test_plan": qa, "dev_review": dev, "test_run": test_run}
+    return Orchestrator(workspace_id, reader, llm, reader.audit, handlers).route(body)

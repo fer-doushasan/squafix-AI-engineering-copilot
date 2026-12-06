@@ -2,7 +2,8 @@
 
 **AI-Powered Engineering Copilot** — Build. Test. Deploy. Evolve.
 
-Status: **M7 — Dev Agent**: read-only code review on top of the dashboard (M6), test-report
+Status: **M8 — AI Orchestrator**: routes plain-language requests to the agents, on top of the
+Dev Agent's read-only code review (M7), the dashboard (M6), test-report
 history and AI failure analysis (M5.2), approved test runs (M5.1), the QA agent (M5), the LLM
 layer (M4), approved writes (M3.1), approvals (M3), the read-only API (M2) and the safety
 layer (M1). See [Roadmap](#roadmap) for what is next.
@@ -152,6 +153,31 @@ Findings about files the model was not shown are dropped (`dropped_findings`), a
 impossible line numbers are cleared. Nothing is changed. To apply a fix, propose it via
 `POST /workspaces/{id}/changes` and approve it.
 
+## AI Orchestrator (M8)
+
+`POST /workspaces/{id}/agents/orchestrate`
+
+```json
+{"request": "check math_utils for bugs and edge cases", "dispatch": false}
+```
+
+Routes a plain-language request to **one** fixed action: `ask`, `qa_test_plan`,
+`dev_review` or `test_run`, or answers `clarify` with a question when the request is
+unclear or fits none. One LLM call sees the workspace file tree (through the guard, so
+secrets and ignored files are never listed) and the request, and must return JSON.
+
+The response gives `action`, `reason`, validated `params`, and the `endpoint` that performs
+the action. With `dispatch: false` (default) nothing else happens. With `dispatch: true`
+the chosen agent runs too and returns its normal response in `result`. Agents only
+propose, so a test file or a test run becomes a **pending** approval
+(`requested_by: "orchestrator"`) that still needs approve and apply.
+
+Guard rails: the action must be one of the fixed set (anything else → `502`); only the
+known parameters of that action are kept; paths not in the file tree are dropped
+(`dropped_paths`); parameters are validated with the same models as the agent endpoints,
+and if they fail (for example no valid files left) the answer becomes `clarify` instead of
+calling the agent. The audit log records the chosen action, never the request text.
+
 ## Test runner (M5.1)
 
 | Method | Path | Description |
@@ -228,11 +254,11 @@ Done:
 - [x] M5.2 — test-report history + AI failure analysis
 - [x] M6 — dashboard UI (approvals, diffs, test runs, reports)
 - [x] M7 — Dev Agent: read-only code review with grounded findings
+- [x] M8 — AI Orchestrator: route a natural-language request to a fixed set of agent
+      actions (ask, QA test plan, Dev review, test-run proposal); proposes only, never executes
 
 Next:
 
-- [ ] M8 — AI Orchestrator: route a natural-language request to a fixed set of agent
-      actions (ask, QA test plan, Dev review, test-run proposal); proposes only, never executes
 - [ ] M9 — DevOps Agent: review Dockerfile, GitHub Actions and docker-compose files (read-only first)
 - [ ] Hardening — API token auth, Docker sandbox for test runs, Codex (ChatGPT Plus) provider,
       CI workflow for SQUAFIX itself
