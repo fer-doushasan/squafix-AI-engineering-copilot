@@ -74,7 +74,7 @@ an approval is **single-use**, must be **approved and unexpired**, and the actio
 must match the approved one exactly (SHA-256 fingerprint). Approving by itself
 executes nothing. Requests are stored in SQLite (`data/`), every step is audited.
 
-> Local-only: the API has no login yet. Run it on `127.0.0.1` only.
+> Set `SQUAFIX_API_TOKEN` (see [API authentication](#api-authentication)) and run on `127.0.0.1`.
 
 ## Approved file writes (M3.1)
 
@@ -237,6 +237,7 @@ All settings use the `SQUAFIX_` prefix (see `.env.example`).
 |---|---|---|
 | `SQUAFIX_ENV` | `development` | `development`, `test`, `production` |
 | `SQUAFIX_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `SQUAFIX_API_TOKEN` | unset | Bearer token for every API call (≥ 16 chars); required when `SQUAFIX_ENV=production` |
 | `SQUAFIX_WORKSPACE_ROOTS` | `[]` | JSON list of absolute folder paths SQUAFIX may read |
 | `SQUAFIX_MAX_FILE_BYTES` | `1000000` | Larger files are refused |
 | `SQUAFIX_AUDIT_LOG_PATH` | `logs/audit.jsonl` | Append-only log of every access attempt |
@@ -252,6 +253,25 @@ All settings use the `SQUAFIX_` prefix (see `.env.example`).
 | `SQUAFIX_TEST_PYTHON` | unset | Interpreter for pytest (default: workspace `.venv`, else SQUAFIX's) |
 | `SQUAFIX_TEST_TIMEOUT_SECONDS` | `300` | Default test-run timeout (10–1800) |
 | `SQUAFIX_TEST_OUTPUT_CHARS` | `20000` | Output tail kept per stream (1000–200000) |
+
+## API authentication
+
+Set `SQUAFIX_API_TOKEN` and every API call needs the header
+`Authorization: Bearer <token>`; without it, or with a wrong token, the answer is `401`
+(`{"error": "AuthenticationError", ...}`) and the attempt is audited (path only, never the
+token). The token is compared in constant time and must be at least 16 characters:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+curl -H "Authorization: Bearer $SQUAFIX_API_TOKEN" http://127.0.0.1:8000/workspaces
+```
+
+Public without a token (no repository data): `/health` (which reports `auth_required`),
+the dashboard files under `/ui/`, `/`, and the API schema (`/docs`, `/openapi.json`). The
+dashboard asks for the token and keeps it in `sessionStorage` (cleared when the tab closes).
+
+With no token set the API stays open, as before, and a warning is logged: use that only for
+local development on `127.0.0.1`. `SQUAFIX_ENV=production` refuses to start without a token.
 
 ## Security model (M1)
 
@@ -285,7 +305,8 @@ Done:
 
 Next:
 
-- [ ] Hardening — API token auth, Docker sandbox for test runs, Codex (ChatGPT Plus) provider,
+- [x] Hardening — API token auth
+- [ ] Hardening — Docker sandbox for test runs, Codex (ChatGPT Plus) provider,
       CI workflow for SQUAFIX itself
 
 Later (not before local use is solid):

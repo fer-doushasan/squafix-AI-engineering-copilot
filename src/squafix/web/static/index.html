@@ -9,6 +9,11 @@
 <body>
   <header>
     <div class="brand">SQUAFIX <span class="tagline">Build. Test. Deploy. Evolve.</span></div>
+    <form id="token-form" class="token-form" hidden>
+      <label for="token-input">API token</label>
+      <input id="token-input" type="password" autocomplete="off" placeholder="SQUAFIX_API_TOKEN" required>
+      <button type="submit">Unlock</button>
+    </form>
     <div id="status" class="status">connecting…</div>
   </header>
 

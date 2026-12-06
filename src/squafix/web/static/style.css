@@ -10,6 +10,9 @@ header { display: flex; justify-content: space-between; align-items: center;
 .brand { font-weight: 700; letter-spacing: .5px; }
 .tagline { font-weight: 400; color: #9ca3af; margin-left: 8px; font-size: .85rem; }
 .status { font-size: .85rem; color: #d1d5db; }
+.token-form { display: flex; gap: 6px; align-items: center; font-size: .85rem; }
+.token-form[hidden] { display: none; }
+.token-form input { width: 220px; padding: 4px 8px; }
 main { display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px; }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
 .panel.wide { grid-column: 2; }

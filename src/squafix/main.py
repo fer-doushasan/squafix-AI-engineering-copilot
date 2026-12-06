@@ -14,6 +14,7 @@ from squafix.api.errors import register_error_handlers
 from squafix.api.reports import router as reports_router
 from squafix.api.workspaces import router as workspaces_router
 from squafix.core.audit import AuditLogger
+from squafix.core.auth import install_auth
 from squafix.core.config import Settings, get_settings
 from squafix.core.logging import get_logger, setup_logging
 from squafix.llm import build_llm_service
@@ -29,6 +30,7 @@ class HealthResponse(BaseModel):
     app: str
     version: str
     env: str
+    auth_required: bool  # the dashboard asks for the API token when True
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -58,6 +60,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(assistant_router)
     app.include_router(agents_router)
     app.include_router(reports_router)
+    # Auth is registered before the dashboard's security-headers middleware, so that
+    # middleware wraps it and 401 responses carry the same headers.
+    install_auth(app, settings.api_token, audit)
     mount_dashboard(app)
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
@@ -67,13 +72,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app=settings.app_name,
             version=__version__,
             env=settings.env,
+            auth_required=settings.api_token is not None,
         )
 
     logger.info(
-        "SQUAFIX app created (env=%s, approved workspaces=%d, llm=%s)",
+        "SQUAFIX app created (env=%s, approved workspaces=%d, llm=%s, auth=%s)",
         settings.env,
         len(app.state.registry.list()),
         app.state.llm.provider.name,
+        "token" if settings.api_token else "off",
     )
     return app
 

@@ -4,8 +4,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MIN_TOKEN_LENGTH = 16
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Environment = Literal["development", "test", "production"]
@@ -25,6 +27,12 @@ class Settings(BaseSettings):
     app_name: str = "SQUAFIX"
     env: Environment = "development"
     log_level: LogLevel = "INFO"
+
+    # --- API authentication (hardening) ---
+    # When set, every API call needs "Authorization: Bearer <token>" (the dashboard asks
+    # for it). Required when env=production. Generate one with:
+    #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+    api_token: SecretStr | None = Field(default=None)
 
     # --- Workspace safety (M1) ---
     # Only folders listed here can ever be read. Empty list = nothing is readable.
@@ -64,6 +72,24 @@ class Settings(BaseSettings):
     test_timeout_seconds: int = Field(default=300, ge=10, le=1800)
     # Max characters of stdout/stderr kept in a report (the tail is kept).
     test_output_chars: int = Field(default=20_000, ge=1_000, le=200_000)
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _blank_token_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("api_token")
+    @classmethod
+    def _token_strength(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < MIN_TOKEN_LENGTH:
+            raise ValueError(f"api_token must be at least {MIN_TOKEN_LENGTH} characters")
+        return value
+
+    @model_validator(mode="after")
+    def _production_needs_token(self) -> "Settings":
+        if self.env == "production" and self.api_token is None:
+            raise ValueError("SQUAFIX_API_TOKEN is required when SQUAFIX_ENV=production")
+        return self
 
 
 @lru_cache

@@ -25,13 +25,29 @@ function replace(id, ...children) {
   document.getElementById(id).replaceChildren(...children);
 }
 
+// The API token lives in sessionStorage: it is cleared when the tab closes.
+const TOKEN_KEY = "squafix-api-token";
+
+function showTokenForm(message) {
+  const form = document.getElementById("token-form");
+  form.hidden = false;
+  document.getElementById("token-input").focus();
+  if (message) replace("status", message);
+}
+
 async function api(method, path, body) {
   const options = { method, headers: {} };
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) options.headers["Authorization"] = `Bearer ${token}`;
   if (body !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
   const response = await fetch(path, options);
+  if (response.status === 401) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    showTokenForm(token ? "API token rejected — enter it again." : "Enter the API token to continue.");
+  }
   let data = null;
   try { data = await response.json(); } catch { /* empty body */ }
   if (!response.ok) {
@@ -296,7 +312,30 @@ document.getElementById("workspace-select").addEventListener("change", (e) => {
 document.getElementById("status-filter").addEventListener("change", loadApprovals);
 document.getElementById("refresh").addEventListener("click", () => { loadStatus(); loadApprovals(); });
 document.getElementById("test-run-form").addEventListener("submit", proposeTestRun);
+document.getElementById("token-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = document.getElementById("token-input");
+  sessionStorage.setItem(TOKEN_KEY, input.value.trim());
+  input.value = "";
+  document.getElementById("token-form").hidden = true;
+  loadAll();
+});
 
-loadStatus();
-loadWorkspaces();
-loadApprovals();
+function loadAll() {
+  loadStatus();
+  loadWorkspaces();
+  loadApprovals();
+}
+
+async function start() {
+  try {
+    const health = await api("GET", "/health");  // public: tells us whether a token is needed
+    if (health.auth_required && !sessionStorage.getItem(TOKEN_KEY)) {
+      showTokenForm("Enter the API token to continue.");
+      return;
+    }
+  } catch { /* loadStatus reports the error */ }
+  loadAll();
+}
+
+start();

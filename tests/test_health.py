@@ -21,6 +21,7 @@ def test_health_returns_ok():
         "app": "SQUAFIX",
         "version": __version__,
         "env": "test",
+        "auth_required": False,
     }
 
 
