@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from squafix.agents.common import extract_json_object, require_real_model
 from squafix.agents.dev import DevReviewRequest
+from squafix.agents.devops import DevOpsReviewRequest
 from squafix.agents.qa import QARequest
 from squafix.assistant import AskRequest
 from squafix.core.audit import AuditLogger
@@ -30,14 +31,15 @@ AGENT = "orchestrator"
 AGENT_NAME = "orchestrator"
 TREE_MAX_ENTRIES = 400
 
-Action = Literal["ask", "qa_test_plan", "dev_review", "test_run"]
-Outcome = Literal["ask", "qa_test_plan", "dev_review", "test_run", "clarify"]
+Action = Literal["ask", "qa_test_plan", "dev_review", "devops_review", "test_run"]
+Outcome = Literal["ask", "qa_test_plan", "dev_review", "devops_review", "test_run", "clarify"]
 
 # The closed set of actions: name -> (request model, endpoint the human can call instead).
 ACTIONS: dict[str, tuple[type[BaseModel], str]] = {
     "ask": (AskRequest, "POST /workspaces/{id}/ask"),
     "qa_test_plan": (QARequest, "POST /workspaces/{id}/agents/qa/test-plan"),
     "dev_review": (DevReviewRequest, "POST /workspaces/{id}/agents/dev/review"),
+    "devops_review": (DevOpsReviewRequest, "POST /workspaces/{id}/agents/devops/review"),
     "test_run": (TestRunIn, "POST /workspaces/{id}/tests/runs"),
 }
 
@@ -46,6 +48,7 @@ PATH_FIELDS: dict[str, tuple[str, bool]] = {
     "ask": ("paths", False),
     "qa_test_plan": ("target_paths", False),
     "dev_review": ("paths", False),
+    "devops_review": ("paths", False),
     "test_run": ("paths", True),
 }
 
@@ -54,6 +57,7 @@ ALLOWED_PARAMS: dict[str, set[str]] = {
     "ask": {"question", "paths"},
     "qa_test_plan": {"requirement", "target_paths", "test_path", "propose_file"},
     "dev_review": {"paths", "focus"},
+    "devops_review": {"paths", "focus"},
     "test_run": {"paths", "keyword", "markers", "max_failures", "timeout_seconds"},
 }
 
@@ -71,6 +75,8 @@ Actions (use the exact names):
 "propose_file": true|false}
 - "dev_review": code review for bugs, security and quality. params: \
 {"paths": [file, ... (1-10)], "focus": str or null}
+- "devops_review": review Dockerfiles, docker-compose files and GitHub Actions workflows. \
+params: {"paths": [those files, ...] or [] to find them automatically, "focus": str or null}
 - "test_run": run the existing pytest tests. params: {"paths": [test file or folder, ...], \
 "keyword": str or null, "markers": str or null}
 - "clarify": the request is unclear, unsafe, or fits none of the actions. params: {}

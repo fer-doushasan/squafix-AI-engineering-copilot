@@ -2,9 +2,9 @@
 
 **AI-Powered Engineering Copilot** — Build. Test. Deploy. Evolve.
 
-Status: **M8 — AI Orchestrator**: routes plain-language requests to the agents, on top of the
-Dev Agent's read-only code review (M7), the dashboard (M6), test-report
-history and AI failure analysis (M5.2), approved test runs (M5.1), the QA agent (M5), the LLM
+Status: **M9 — DevOps Agent**: reviews Dockerfiles, compose files and GitHub workflows, on top of
+the AI Orchestrator (M8) that routes plain-language requests to the agents, the Dev Agent's
+read-only code review (M7), the dashboard (M6), test-report history and AI failure analysis (M5.2), approved test runs (M5.1), the QA agent (M5), the LLM
 layer (M4), approved writes (M3.1), approvals (M3), the read-only API (M2) and the safety
 layer (M1). See [Roadmap](#roadmap) for what is next.
 
@@ -162,7 +162,7 @@ impossible line numbers are cleared. Nothing is changed. To apply a fix, propose
 ```
 
 Routes a plain-language request to **one** fixed action: `ask`, `qa_test_plan`,
-`dev_review` or `test_run`, or answers `clarify` with a question when the request is
+`dev_review`, `devops_review` or `test_run`, or answers `clarify` with a question when the request is
 unclear or fits none. One LLM call sees the workspace file tree (through the guard, so
 secrets and ignored files are never listed) and the request, and must return JSON.
 
@@ -177,6 +177,31 @@ known parameters of that action are kept; paths not in the file tree are dropped
 (`dropped_paths`); parameters are validated with the same models as the agent endpoints,
 and if they fail (for example no valid files left) the answer becomes `clarify` instead of
 calling the agent. The audit log records the chosen action, never the request text.
+
+## DevOps Agent (M9)
+
+`POST /workspaces/{id}/agents/devops/review`
+
+```json
+{"paths": ["Dockerfile", ".github/workflows/ci.yml"], "focus": "security", "use_llm": true}
+```
+
+A **read-only** review of `Dockerfile`s, `docker-compose`/`compose` files and
+`.github/workflows/*.yml`. Leave `paths` empty to find them automatically (up to 10; ignored
+and secret folders are never searched). Any other kind of file is refused (`400`). Nothing is
+built, pulled or run.
+
+1. **Static checks** (always, free, deterministic; `source: "static"`): unpinned base images
+   and images, containers running as root, `ADD <url>`, `curl … | sh`, secrets in `ENV`/`ARG`
+   or compose `environment`, `privileged: true`, `network_mode: host`, mounted
+   `docker.sock`, actions not pinned to a commit SHA, `pull_request_target`, untrusted
+   `github.event.*` input in expressions (script injection), `permissions: write-all` or no
+   `permissions`, and secrets printed with `echo`.
+2. **LLM review** (`use_llm: true`, default; 1 call): deeper issues such as healthchecks,
+   layer order, caching, timeouts and concurrency. The model is told what the static checks
+   already found; findings about files or lines it was not shown are dropped.
+
+`use_llm: false` gives a static-only review that works with the default mock provider.
 
 ## Test runner (M5.1)
 
@@ -256,10 +281,10 @@ Done:
 - [x] M7 — Dev Agent: read-only code review with grounded findings
 - [x] M8 — AI Orchestrator: route a natural-language request to a fixed set of agent
       actions (ask, QA test plan, Dev review, test-run proposal); proposes only, never executes
+- [x] M9 — DevOps Agent: review Dockerfile, GitHub Actions and docker-compose files (read-only)
 
 Next:
 
-- [ ] M9 — DevOps Agent: review Dockerfile, GitHub Actions and docker-compose files (read-only first)
 - [ ] Hardening — API token auth, Docker sandbox for test runs, Codex (ChatGPT Plus) provider,
       CI workflow for SQUAFIX itself
 

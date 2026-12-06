@@ -8,6 +8,9 @@ from pydantic import BaseModel
 from squafix.agents import (
     DevAgent,
     DevReviewRequest,
+    DevOpsAgent,
+    DevOpsReviewRequest,
+    DevOpsReviewResult,
     DevReviewResult,
     OrchestrateRequest,
     OrchestrateResult,
@@ -53,6 +56,11 @@ def _dev_agent(workspace_id: str, state: Any) -> DevAgent:
     return DevAgent(workspace_id, reader, state.llm, reader.audit, state.settings.ask_context_chars)
 
 
+def _devops_agent(workspace_id: str, state: Any) -> DevOpsAgent:
+    reader = state.registry.open(workspace_id)
+    return DevOpsAgent(workspace_id, reader, state.llm, reader.audit, state.settings.ask_context_chars)
+
+
 @router.post("/qa/test-plan", response_model=QAResult)
 def qa_test_plan(workspace_id: str, body: QARequest, state: State) -> QAResult:
     """QA Agent: test scenarios + a pytest file proposal (pending approval).
@@ -69,9 +77,21 @@ def dev_review(workspace_id: str, body: DevReviewRequest, state: State) -> DevRe
     return _dev_agent(workspace_id, state).review(body)
 
 
+@router.post("/devops/review", response_model=DevOpsReviewResult)
+def devops_review(workspace_id: str, body: DevOpsReviewRequest, state: State) -> DevOpsReviewResult:
+    """DevOps Agent: read-only review of Dockerfiles, compose files and GitHub workflows.
+
+    Static checks always run (free). `use_llm=true` (default) adds 1 LLM call for a deeper
+    review. Empty `paths` = find those files automatically. Nothing is built or changed.
+    """
+    return _devops_agent(workspace_id, state).review(body)
+
+
 @router.post("/orchestrate", response_model=OrchestrateResult)
 def orchestrate(workspace_id: str, body: OrchestrateRequest, state: State) -> OrchestrateResult:
     """AI Orchestrator: route a plain-language request to ONE agent action (1 LLM call).
+
+    Actions: ask, qa_test_plan, dev_review, devops_review, test_run (or clarify).
 
     `dispatch=false` (default) returns the chosen action and its parameters only.
     `dispatch=true` also runs that agent, which only proposes: a test file or a test
@@ -93,9 +113,14 @@ def orchestrate(workspace_id: str, body: OrchestrateRequest, state: State) -> Or
         assert isinstance(req, DevReviewRequest)
         return _dev_agent(workspace_id, state).review(req)
 
+    def devops(req: BaseModel) -> BaseModel:
+        assert isinstance(req, DevOpsReviewRequest)
+        return _devops_agent(workspace_id, state).review(req)
+
     def test_run(req: BaseModel) -> BaseModel:
         assert isinstance(req, TestRunIn)
         return registry.open_runner(workspace_id, state.approvals).propose(req)  # proposes; runs nothing
 
-    handlers = {"ask": ask, "qa_test_plan": qa, "dev_review": dev, "test_run": test_run}
+    handlers = {"ask": ask, "qa_test_plan": qa, "dev_review": dev, "devops_review": devops,
+                "test_run": test_run}
     return Orchestrator(workspace_id, reader, llm, reader.audit, handlers).route(body)
